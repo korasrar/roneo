@@ -1,0 +1,217 @@
+import http from 'node:http';
+import { createReadStream } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { escapeHtml, parsePage, parsePdf } from './extract.js';
+import { db, findByUrl, getDoc, inflate, META, pdfPath, remove, save, UserError } from './store.js';
+
+const ROOT = import.meta.dirname;
+const PORT = Number(process.env.PORT ?? 4848);
+const MAX_BYTES = 200 * 1024 * 1024;
+const LOCAL = 'Mes PDF';
+
+const isPdf = buffer => buffer.subarray(0, 1024).includes('%PDF-');
+function names(value) {
+  if (!Array.isArray(value) || value.some(v => typeof v !== 'string')) throw new UserError('Liste de noms invalide.');
+  return [...new Set(value.map(v => v.trim()).filter(Boolean))];
+}
+
+async function readAll(stream) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > MAX_BYTES) throw new UserError('Fichier trop lourd (200 Mo maximum).', 413);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function webUrl(value) {
+  const url = URL.parse(value);
+  if (!url || !/^https?:$/.test(url.protocol)) throw new UserError('Adresse invalide : elle doit commencer par https://');
+  url.hash = '';
+  return url.href;
+}
+
+// These archives are run by volunteers: at most one request per second to each.
+const nextSlot = new Map();
+async function download(address) {
+  const url = webUrl(address);
+  const { host } = new URL(url);
+  const at = Math.max(Date.now(), nextSlot.get(host) ?? 0);
+  nextSlot.set(host, at + 1000);
+  await sleep(at - Date.now());
+  let res;
+  try {
+    res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Roneo/1.0)' }, signal: AbortSignal.timeout(120_000) });
+  } catch {
+    throw new UserError(`${host} ne répond pas. Vérifiez l’adresse et la connexion.`, 502);
+  }
+  if (!res.ok) throw new UserError(`${host} a répondu ${res.status} pour cette page.`, 502);
+  const buffer = await readAll(res.body ?? []);
+  return { url: webUrl(res.url), buffer, type: res.headers.get('content-type') ?? 'text/html' };
+}
+
+async function readPdf(buffer) {
+  try {
+    return await parsePdf(buffer);
+  } catch (e) {
+    throw new UserError(e.name === 'PasswordException' ? 'Ce PDF est protégé par un mot de passe.' : 'Ce PDF est illisible ou endommagé.');
+  }
+}
+
+const sourceOf = url => new URL(url).hostname.replace(/^(www|files)\./, '');
+const fileTitle = name => name.split('/').at(-1).replace(/\.pdf$/i, '').replace(/[_+]+/g, ' ').trim() || 'Sans titre';
+
+async function inspect({ url }) {
+  const page = await download(url);
+  const known = findByUrl(page.url)?.id;
+  if (isPdf(page.buffer)) {
+    return { url: page.url, title: fileTitle(decodeURIComponent(new URL(page.url).pathname)), authors: [], tags: [], words: 0, pdf: true, known, links: [] };
+  }
+  const { html, text, pdfUrl, ...meta } = parsePage(page.buffer, page.type, page.url);
+  const urls = new Set(db.prepare('SELECT url FROM doc WHERE url IS NOT NULL').all().map(r => r.url));
+  meta.links = meta.links.map(l => ({ ...l, known: urls.has(l.url) }));
+  return { ...meta, url: page.url, words: text ? text.split(/\s+/).length : 0, pdf: Boolean(pdfUrl), known };
+}
+
+async function importUrl({ url, parts = [], title, authors, tags }) {
+  const existing = findByUrl(webUrl(url));
+  if (existing) return { ...existing, existed: true };
+  if (!Array.isArray(parts)) throw new UserError('Liste de chapitres invalide.');
+  const given = { ...(title?.trim() && { title: title.trim() }), ...(authors?.length && { authors: names(authors) }) };
+  const extraTags = names(tags ?? []);
+
+  const page = await download(url);
+  const moved = findByUrl(page.url);
+  if (moved) return { ...moved, existed: true };
+  const base = { url: page.url, source: sourceOf(page.url) };
+
+  if (isPdf(page.buffer)) {
+    const pdf = await readPdf(page.buffer);
+    return save({ ...base, ...pdf, title: pdf.title || fileTitle(decodeURIComponent(new URL(page.url).pathname)), ...given, tags: extraTags }, page.buffer);
+  }
+
+  const doc = { ...parsePage(page.buffer, page.type, page.url), ...base, ...given };
+  doc.tags = names([...doc.tags, ...extraTags]);
+
+  if (parts.length) {
+    const chapters = [];
+    for (const [i, part] of parts.entries()) {
+      const p = await download(part.url);
+      if (isPdf(p.buffer)) throw new UserError(`« ${part.title} » est un PDF : il ne peut pas être réuni avec des pages web.`);
+      chapters.push({ title: part.title, ...(({ html, text }) => ({ html, text }))(parsePage(p.buffer, p.type, p.url, `c${i}-`)) });
+    }
+    doc.html = chapters.map(c => `<h2>${escapeHtml(String(c.title))}</h2>\n${c.html}`).join('\n');
+    doc.text = chapters.map(c => `${c.title} ${c.text}`).join(' ');
+    return save(doc);
+  }
+
+  // libcom often publishes a short presentation with the actual text attached as a PDF.
+  if (doc.pdfUrl && doc.text.length < 3000) {
+    const { buffer } = await download(doc.pdfUrl);
+    if (isPdf(buffer)) {
+      const pdf = await readPdf(buffer);
+      return save({ ...doc, html: `${doc.html}<hr>${pdf.html}`, text: `${doc.text} ${pdf.text}` }, buffer);
+    }
+  }
+  if (!doc.text) throw new UserError('Aucun texte trouvé sur cette page.');
+  return save(doc);
+}
+
+async function upload(req, params) {
+  const buffer = await readAll(req);
+  if (!isPdf(buffer)) throw new UserError('Ce fichier n’est pas un PDF.');
+  const pdf = await readPdf(buffer);
+  return save({ source: LOCAL, ...pdf, title: pdf.title || fileTitle(params.get('name') ?? ''), tags: [] }, buffer);
+}
+
+function search(q) {
+  const query = (q.match(/[\p{L}\p{N}]+/gu) ?? []).map(t => `"${t}"*`).join(' ');
+  return query ? db.prepare('SELECT rowid AS id FROM fts WHERE fts MATCH ? ORDER BY rank').all(query).map(r => r.id) : [];
+}
+
+function update(id, body) {
+  getDoc(id);
+  const title = typeof body.title === 'string' && body.title.trim();
+  if (!title) throw new UserError('Le titre est obligatoire.');
+  const authors = names(body.authors), tags = names(body.tags);
+  db.prepare('UPDATE doc SET title = ?, authors = ?, tags = ? WHERE id = ?').run(title, JSON.stringify(authors), JSON.stringify(tags), id);
+  db.prepare('UPDATE fts SET title = ?, authors = ? WHERE rowid = ?').run(title, authors.join(', '), id);
+  return getDoc(id);
+}
+
+async function readJson(req) {
+  try {
+    const body = JSON.parse(await readAll(req));
+    if (body && typeof body === 'object') return body;
+  } catch (e) {
+    if (e instanceof UserError) throw e;
+  }
+  throw new UserError('Requête invalide.');
+}
+
+async function api(req, url) {
+  const [, , resource, rawId] = url.pathname.split('/');
+  const id = Number(rawId);
+  switch (`${req.method} ${resource}${rawId ? '/:id' : ''}`) {
+    case 'GET docs': return db.prepare(`SELECT ${META} FROM doc ORDER BY id DESC`).all().map(inflate);
+    case 'GET docs/:id': return getDoc(id, `${META}, html`);
+    case 'PATCH docs/:id': return update(id, await readJson(req));
+    case 'DELETE docs/:id':
+      getDoc(id);
+      remove(id);
+      await rm(pdfPath(id), { force: true });
+      return {};
+    case 'GET search': return search(url.searchParams.get('q') ?? '');
+    case 'POST inspect': return inspect(await readJson(req));
+    case 'POST import': return importUrl(await readJson(req));
+    case 'POST pdf': return upload(req, url.searchParams);
+    default: throw new UserError('Introuvable.', 404);
+  }
+}
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.woff': 'font/woff', '.svg': 'image/svg+xml', '.pdf': 'application/pdf' };
+
+function sendFile(res, file) {
+  const stream = createReadStream(file);
+  stream.on('open', () => {
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream' });
+    stream.pipe(res);
+  });
+  stream.on('error', () => res.writeHead(404).end());
+}
+
+function sendStatic(res, pathname) {
+  const pdf = pathname.match(/^\/pdf\/(\d+)$/);
+  if (pdf) return sendFile(res, pdfPath(pdf[1]));
+  const font = pathname.match(/^\/fonts(\/@fontsource(?:-variable)?\/.+)$/);
+  const base = path.join(ROOT, font ? 'node_modules' : 'public');
+  const file = path.join(base, font ? font[1] : pathname === '/' ? 'index.html' : pathname);
+  if (!file.startsWith(base + path.sep)) return res.writeHead(404).end();
+  sendFile(res, file);
+}
+
+export const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https: data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  try {
+    // There is no login, so refuse other websites (CSRF) and foreign host names (DNS rebinding).
+    const { host, origin } = req.headers;
+    if (!/^(localhost|127\.0\.0\.1):\d+$/.test(host ?? '') || (origin && origin !== `http://${host}`)) throw new UserError('Accès refusé.', 403);
+    const url = new URL(req.url, `http://${host}`);
+    if (!url.pathname.startsWith('/api/')) return sendStatic(res, decodeURIComponent(url.pathname));
+    const body = JSON.stringify(await api(req, url));
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(body);
+  } catch (e) {
+    if (!(e instanceof UserError)) console.error(e);
+    if (res.headersSent) return res.destroy();
+    res.writeHead(e.status ?? 500, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ error: e instanceof UserError ? e.message : 'Erreur interne : voir le terminal du serveur.' }));
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => console.log(`Ronéo : http://localhost:${server.address().port}`));

@@ -1,0 +1,392 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const app = $('#app');
+const PAGE = 200;
+
+/** h('a', { href }, 'text', node): text is always inserted as text, never as HTML. */
+function h(tag, props = {}, ...children) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children.flat().filter(c => c != null && c !== false));
+  return el;
+}
+
+async function api(path, { json, ...options } = {}) {
+  if (json) Object.assign(options, { body: JSON.stringify(json), headers: { 'Content-Type': 'application/json' } });
+  let res;
+  try {
+    res = await fetch(`/api/${path}`, options);
+  } catch {
+    throw new Error('Le serveur Ronéo est arrêté. Relancez « npm start ».');
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+let statusTimer;
+function say(message, keep = false) {
+  clearTimeout(statusTimer);
+  $('#status').textContent = message;
+  if (!keep) statusTimer = setTimeout(() => say('', true), 5000);
+}
+
+const attempt = fn => async (...args) => {
+  try { await fn(...args); } catch (e) { say(e.message); }
+};
+const list = value => value.split(',').map(s => s.trim()).filter(Boolean);
+const plain = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const count = (n, one, many = one + 's') => `${n.toLocaleString('fr')} ${n < 2 ? one : many}`;
+const duration = words => {
+  if (!words) return 'Pages scannées';
+  const m = Math.max(1, Math.round(words / 230));
+  return m < 60 ? count(m, 'minute') : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
+};
+
+/* Settings */
+const DEFAULTS = { font: "'Literata Variable', serif", customFont: '', size: '19', leading: '1.6', width: '66', tracking: '0', align: 'start', paragraphs: 'space', theme: 'white' };
+const form = $('#settings');
+function applySettings(values) {
+  const root = document.documentElement;
+  for (const [name, value] of Object.entries(values)) {
+    const field = form.elements[name];
+    if (!field) continue;
+    field.value = value;
+    if (field.type === 'range') {
+      root.style.setProperty(`--${name}`, value + field.dataset.unit);
+      $('output', field.parentElement).textContent = `${value.replace('.', ',')} ${{ ch: 'signes', em: '' }[field.dataset.unit] ?? field.dataset.unit}`;
+    }
+  }
+  const custom = values.customFont.replace(/["\\]/g, '').trim();
+  root.style.setProperty('--font', custom ? `"${custom}", ${values.font}` : values.font);
+  root.style.setProperty('--align', values.align);
+  root.dataset.theme = values.theme;
+  root.dataset.paragraphs = values.paragraphs;
+}
+applySettings({ ...DEFAULTS, ...JSON.parse(localStorage.settings ?? '{}') });
+form.addEventListener('input', () => {
+  const values = Object.fromEntries(new FormData(form));
+  localStorage.settings = JSON.stringify(values);
+  applySettings(values);
+});
+form.addEventListener('submit', e => e.preventDefault());
+form.addEventListener('reset', e => { e.preventDefault(); delete localStorage.settings; applySettings(DEFAULTS); });
+
+/* Library */
+const view = { q: '', sort: 'added', authors: new Set(), tags: new Set(), source: new Set(), format: new Set() };
+const FACETS = [
+  ['authors', 'Auteur', d => d.authors.length ? d.authors : ['Sans auteur']],
+  ['tags', 'Tag', d => d.tags],
+  ['source', 'Source', d => [d.source]],
+  ['format', 'Format', d => [d.pdf ? 'PDF' : 'Page web']],
+];
+const SORTS = {
+  added: ['Ajout récent', (a, b) => b.id - a.id],
+  title: ['Titre', (a, b) => a.title.localeCompare(b.title, 'fr')],
+  author: ['Auteur', (a, b) => (a.authors[0] ?? '\uffff').localeCompare(b.authors[0] ?? '\uffff', 'fr') || a.title.localeCompare(b.title, 'fr')],
+  short: ['Plus court', (a, b) => a.words - b.words],
+  long: ['Plus long', (a, b) => b.words - a.words],
+};
+// Several tags narrow the list; several authors, sources or formats widen it.
+const matches = (doc, [key, , get]) => !view[key].size || (key === 'tags' ? [...view.tags].every(t => doc.tags.includes(t)) : get(doc).some(v => view[key].has(v)));
+
+async function library() {
+  const docs = await api('docs');
+  if (!docs.length) {
+    return app.replaceChildren(h('div', { className: 'empty' },
+      h('h1', {}, 'La bibliothèque est vide'),
+      h('p', {}, 'Ajoutez un premier texte depuis une archive en ligne, ou un PDF de votre ordinateur.'),
+      h('a', { href: '#/ajouter' }, 'Ajouter un texte')));
+  }
+  for (const [key, , get] of FACETS) {
+    const existing = new Set(docs.flatMap(get));
+    for (const v of view[key]) if (!existing.has(v)) view[key].delete(v);
+  }
+  const stocks = [...new Set(docs.toReversed().map(d => d.source))];
+  const covers = h('ul', { className: 'covers' });
+  const facets = h('div');
+  const total = h('p', { className: 'muted', role: 'status' });
+  const more = h('button', { type: 'button', onclick: () => { shown += PAGE; draw(); } }, 'Afficher plus de textes');
+  let hits = null, shown = PAGE;
+
+  const cover = d => h('li', {}, h('a', { className: `cover stock-${stocks.indexOf(d.source) % 6}`, href: `#/lire/${d.id}` },
+    h('strong', { lang: d.lang }, d.title), h('span', { className: 'by' }, d.authors.join(', ')),
+    h('small', {}, d.source, h('br'), duration(d.words))));
+
+  function draw() {
+    const found = docs.filter(d => (!hits || hits.has(d.id)) && FACETS.every(f => matches(d, f))).sort(SORTS[view.sort][1]);
+    covers.replaceChildren(...found.slice(0, shown).map(cover));
+    more.hidden = found.length <= shown;
+    total.textContent = found.length ? count(found.length, 'texte') : 'Aucun texte ne correspond. Retirez un filtre ou changez la recherche.';
+    const scroll = Object.fromEntries([...facets.querySelectorAll('.options')].map(o => [o.dataset.key, o.scrollTop]));
+    const focused = document.activeElement?.dataset.facet;
+    facets.replaceChildren(...FACETS.map(([key, label, get]) => {
+      const n = new Map([...view[key]].map(v => [v, 0]));
+      const others = key === 'tags' ? found : docs.filter(d => (!hits || hits.has(d.id)) && FACETS.every(f => f[0] === key || matches(d, f)));
+      for (const d of others) for (const v of get(d)) n.set(v, (n.get(v) ?? 0) + 1);
+      const values = [...n].sort((a, b) => view[key].has(b[0]) - view[key].has(a[0]) || b[1] - a[1] || a[0].localeCompare(b[0], 'fr'));
+      const options = h('div', { className: 'options' }, values.slice(0, PAGE).map(([v, c]) => {
+        const box = h('input', { type: 'checkbox', checked: view[key].has(v), onchange: () => { view[key][box.checked ? 'add' : 'delete'](v); shown = PAGE; draw(); } });
+        box.dataset.facet = `${key}:${v}`;
+        return h('label', {}, box, v, h('span', {}, String(c)));
+      }));
+      options.dataset.key = key;
+      return values.length > 0 && h('fieldset', {}, h('legend', {}, label), options);
+    }).filter(Boolean));
+    for (const o of facets.querySelectorAll('.options')) o.scrollTop = scroll[o.dataset.key] ?? 0;
+    if (focused) [...facets.querySelectorAll('input')].find(i => i.dataset.facet === focused)?.focus({ preventScroll: true });
+  }
+
+  let timer, request = 0;
+  const runSearch = attempt(async () => {
+    const mine = ++request;
+    const result = view.q.trim() ? new Set(await api(`search?q=${encodeURIComponent(view.q)}`)) : null;
+    if (mine !== request) return;
+    hits = result; shown = PAGE;
+    draw();
+  });
+  const input = h('input', { type: 'search', value: view.q, placeholder: 'Chercher dans les titres et les textes', oninput: () => { view.q = input.value; clearTimeout(timer); timer = setTimeout(runSearch, 200); } });
+  input.setAttribute('aria-label', 'Chercher dans les titres et les textes');
+  const sort = h('select', { onchange: () => { view.sort = sort.value; draw(); } }, Object.entries(SORTS).map(([value, [label]]) => h('option', { value }, label)));
+  sort.value = view.sort;
+  sort.setAttribute('aria-label', 'Trier par');
+
+  app.replaceChildren(h('div', { className: 'library' },
+    h('details', { className: 'filters', open: matchMedia('(min-width: 761px)').matches }, h('summary', {}, 'Filtrer'), facets),
+    h('div', {}, h('div', { className: 'tools' }, input, sort), total, covers, more)));
+  await runSearch();
+}
+
+/* Add */
+const SHELF = [
+  ['libcom.org', [['Auteurs', 'https://libcom.org/collections/authors'], ['Tags', 'https://libcom.org/collections/all-tags'], ['Récents', 'https://libcom.org/recent']]],
+  ['Marxists Internet Archive', [['Auteurs', 'https://www.marxists.org/archive/index.htm'], ['Thèmes', 'https://www.marxists.org/subject/index.htm']]],
+  ['Archive des marxistes, en français', [['Auteurs', 'https://www.marxists.org/francais/authors.htm']]],
+  ['Bibliothèque anarchiste, en français', [['Auteurs', 'https://fr.anarchistlibraries.net/category/author'], ['Thèmes', 'https://fr.anarchistlibraries.net/category/topic'], ['Récents', 'https://fr.anarchistlibraries.net/latest']]],
+  ['The Anarchist Library', [['Auteurs', 'https://theanarchistlibrary.org/category/author'], ['Thèmes', 'https://theanarchistlibrary.org/category/topic'], ['Récents', 'https://theanarchistlibrary.org/latest']]],
+];
+const exploreHref = url => `#/ajouter?url=${encodeURIComponent(url)}`;
+
+async function add(params, isCurrent) {
+  const url = params.get('url') ?? '';
+  const result = h('section');
+  const address = h('input', { type: 'text', inputMode: 'url', value: url, required: true, placeholder: 'https://libcom.org/article/…' });
+  address.setAttribute('aria-label', 'Adresse de la page ou du PDF');
+  const files = h('input', { type: 'file', accept: 'application/pdf,.pdf', multiple: true, onchange: attempt(async () => {
+    const failed = [];
+    for (const [i, file] of [...files.files].entries()) {
+      say(`Ajout de ${file.name} (${i + 1} sur ${files.files.length})`, true);
+      try {
+        await api(`pdf?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file, headers: { 'Content-Type': 'application/pdf' } });
+      } catch (e) { failed.push(`${file.name} : ${e.message}`); }
+    }
+    say(failed.join(' ') || 'PDF ajoutés');
+    if (!failed.length) location.hash = '#/';
+  }) });
+  app.replaceChildren(h('div', { className: 'add' },
+    h('h1', {}, 'Ajouter des textes'),
+    h('section', {}, h('form', { onsubmit: e => {
+      e.preventDefault();
+      const value = address.value.trim();
+      const target = exploreHref(/^https?:\/\//.test(value) ? value : `https://${value}`);
+      if (location.hash === target) route(); else location.hash = target;
+    } }, address, h('button', { className: 'primary' }, 'Ouvrir l’adresse'))),
+    result,
+    !url && h('section', {}, h('h2', {}, 'Parcourir une archive'), h('ul', { className: 'shelf' }, SHELF.map(([name, links]) =>
+      h('li', {}, h('b', {}, name), links.map(([label, href]) => h('a', { href: exploreHref(href) }, label)))))),
+    !url && h('section', {}, h('h2', {}, 'Depuis cet ordinateur'), h('label', {}, 'Choisir un ou plusieurs PDF', files))));
+  if (!url) return;
+  result.append(h('p', { role: 'status' }, 'Ouverture de la page…'));
+  try {
+    const page = await api('inspect', { method: 'POST', json: { url } });
+    if (isCurrent()) result.replaceChildren(...explored(page));
+  } catch (e) {
+    result.replaceChildren(h('p', { role: 'alert' }, e.message));
+  }
+}
+
+function explored(page) {
+  const title = h('input', { value: page.title, required: true });
+  const authors = h('input', { value: page.authors.join(', ') });
+  const tags = h('input', { value: page.tags.join(', ') });
+  const sheet = h('form', { className: 'sheet', onsubmit: attempt(async e => {
+    e.preventDefault();
+    const button = $('button', sheet);
+    button.disabled = true;
+    say('Ajout en cours…', true);
+    try {
+      const doc = await api('import', { method: 'POST', json: { url: page.url, title: title.value, authors: list(authors.value) } });
+      await api(`docs/${doc.id}`, { method: 'PATCH', json: { title: title.value, authors: list(authors.value).length ? list(authors.value) : doc.authors, tags: list(tags.value) } });
+      say('Texte ajouté');
+      location.hash = `#/lire/${doc.id}`;
+    } finally { button.disabled = false; }
+  }) },
+    h('h2', {}, page.title),
+    h('p', { className: 'muted' }, page.words ? count(page.words, 'mot') : '', page.pdf ? (page.words ? ', avec un PDF' : 'Document PDF') : ''),
+    page.known ? h('p', {}, 'Déjà dans la bibliothèque. ', h('a', { href: `#/lire/${page.known}` }, 'Lire'))
+      : [h('label', {}, 'Titre', title), h('label', {}, 'Auteurs, séparés par des virgules', authors), h('label', {}, 'Tags, séparés par des virgules', tags),
+        h('div', {}, h('button', { className: 'primary' }, 'Ajouter cette page'))]);
+  if (!page.words && !page.pdf) { // a pure index page has nothing to read
+    const heading = h('h2', {}, page.title);
+    return page.links.length ? [heading, picker(page, { title, authors, tags })] : [heading, h('p', {}, 'Aucun texte ni lien trouvé sur cette page.')];
+  }
+  return page.links.length ? [sheet, picker(page, { title, authors, tags })] : [sheet];
+}
+
+function picker(page, fields) {
+  const chosen = new Map();
+  const items = h('ul', { className: 'links' });
+  const note = h('p', { className: 'muted' });
+  const filter = h('input', { type: 'search', placeholder: 'Filtrer les liens', oninput: () => draw() });
+  filter.setAttribute('aria-label', 'Filtrer les liens');
+  const visible = () => page.links.filter(l => plain(l.title).includes(plain(filter.value)));
+  const importAll = h('button', { type: 'button', className: 'primary' });
+  const merge = h('button', { type: 'button' }, 'Réunir en un seul livre');
+  const refresh = () => {
+    importAll.textContent = chosen.size ? `Ajouter ${count(chosen.size, 'texte')}` : 'Ajouter les textes cochés';
+    importAll.disabled = !chosen.size;
+    merge.disabled = chosen.size < 2 || Boolean(page.known);
+  };
+  function draw() {
+    const links = visible();
+    note.textContent = links.length > PAGE ? `${PAGE} liens affichés sur ${links.length.toLocaleString('fr')}. Filtrez pour voir les autres.` : count(links.length, 'lien');
+    items.replaceChildren(...links.slice(0, PAGE).map(l => {
+      const open = h('a', { href: exploreHref(l.url) }, l.text ? 'Ouvrir' : l.title);
+      if (!l.text) return h('li', {}, open);
+      open.setAttribute('aria-label', `Ouvrir ${l.title}`);
+      const box = h('input', { type: 'checkbox', checked: chosen.has(l.url), disabled: l.known, onchange: () => { box.checked ? chosen.set(l.url, l) : chosen.delete(l.url); refresh(); } });
+      return h('li', {}, h('label', {}, box, l.title, l.known && h('span', { className: 'muted' }, 'déjà ajouté')), open);
+    }));
+    refresh();
+  }
+  importAll.onclick = async () => {
+    importAll.disabled = merge.disabled = true;
+    const failed = [];
+    let n = 0;
+    for (const l of [...chosen.values()]) {
+      say(`Ajout ${++n} sur ${chosen.size + n - 1 - failed.length} : ${l.title}`, true);
+      try {
+        await api('import', { method: 'POST', json: { url: l.url } });
+        l.known = true;
+        chosen.delete(l.url);
+      } catch (e) { failed.push(`${l.title} (${e.message})`); }
+    }
+    say(failed.length ? `Non ajoutés, toujours cochés : ${failed.join(' ; ')}` : 'Textes ajoutés');
+    draw();
+  };
+  merge.onclick = attempt(async () => {
+    importAll.disabled = merge.disabled = true;
+    say(`Réunion de ${count(chosen.size, 'chapitre')}…`, true);
+    try {
+      // Page order, not click order.
+      const parts = page.links.filter(l => chosen.has(l.url)).map(({ url, title }) => ({ url, title }));
+      const doc = await api('import', { method: 'POST', json: { url: page.url, parts, title: fields.title.value, authors: list(fields.authors.value), tags: list(fields.tags.value) } });
+      say('Livre ajouté');
+      location.hash = `#/lire/${doc.id}`;
+    } finally { refresh(); }
+  });
+  draw();
+  const all = h('button', { type: 'button', onclick: () => { for (const l of visible().slice(0, PAGE)) if (l.text && !l.known) chosen.set(l.url, l); draw(); } }, 'Tout cocher');
+  const none = h('button', { type: 'button', onclick: () => { chosen.clear(); draw(); } }, 'Tout décocher');
+  return h('section', {}, h('h2', {}, 'Liens de cette page'), h('div', { className: 'links-tools' }, filter, all, none, importAll, merge), note, items);
+}
+
+/* Reader */
+let savePosition;
+addEventListener('scroll', () => savePosition?.(), { passive: true });
+
+async function read(id, isCurrent) {
+  const doc = await api(`docs/${id}`);
+  if (!isCurrent()) return;
+  document.title = `${doc.title} | Ronéo`;
+  const text = h('div', { className: 'text', lang: doc.lang });
+  text.innerHTML = doc.html; // sanitised by the server with DOMPurify
+  text.addEventListener('click', e => {
+    const href = e.target.closest('a')?.getAttribute('href');
+    if (!href) return;
+    e.preventDefault();
+    if (href.startsWith('#')) document.getElementById(href.slice(1))?.scrollIntoView();
+    else window.open(href, '_blank', 'noopener');
+  });
+  const headings = [...text.querySelectorAll('h1, h2, h3')].filter(el => el.textContent.trim());
+  const toc = headings.length > 2 && h('details', { className: 'toc' }, h('summary', {}, 'Sommaire'), h('ol', {}, headings.map(el =>
+    h('li', { className: el.tagName === 'H3' ? 'sub' : '' }, h('a', { href: location.hash, onclick: e => { e.preventDefault(); el.scrollIntoView(); } }, el.textContent)))));
+  const pages = doc.pdf ? h('iframe', { className: 'pages', src: `/pdf/${doc.id}`, title: `Pages de ${doc.title}`, hidden: true }) : null;
+  const toggle = pages && h('button', { type: 'button', onclick: () => {
+    savePosition = null;
+    pages.hidden = !pages.hidden;
+    text.hidden = !pages.hidden;
+    toggle.textContent = pages.hidden ? 'Voir les pages d’origine' : 'Voir le texte';
+    if (pages.hidden) track();
+  } }, 'Voir les pages d’origine');
+  const remove = h('button', { type: 'button', onclick: attempt(async () => {
+    if (!confirm(`Supprimer « ${doc.title} » de la bibliothèque ?`)) return;
+    await api(`docs/${id}`, { method: 'DELETE' });
+    localStorage.removeItem(`position:${id}`);
+    say('Texte supprimé');
+    location.hash = '#/';
+  }) }, 'Supprimer');
+  const article = h('article', { className: 'reader' }, h('header', {},
+    h('h1', { lang: doc.lang }, doc.title),
+    h('p', {}, doc.authors.join(', ')),
+    h('p', { className: 'muted' }, [doc.source, duration(doc.words), doc.tags.join(', ')].filter(Boolean).join('. ')),
+    h('div', { className: 'actions' }, toggle, h('button', { type: 'button', onclick: () => edit(doc) }, 'Modifier la fiche'), remove,
+      doc.url && h('a', { href: doc.url, target: '_blank', rel: 'noopener' }, 'Page d’origine')), toc), text);
+  app.replaceChildren(article, ...(pages ? [pages] : []));
+
+  // Position is stored relative to the text height, so it survives a change of font or size.
+  const key = `position:${id}`;
+  const track = () => {
+    let timer;
+    savePosition = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (isCurrent() && !text.hidden) localStorage[key] = -text.getBoundingClientRect().top / text.offsetHeight; }, 300);
+    };
+  };
+  await document.fonts.ready;
+  if (!isCurrent()) return;
+  const saved = Number(localStorage[key]);
+  if (saved > 0) scrollTo(0, text.offsetTop + saved * text.offsetHeight);
+  track();
+  if (pages && !doc.words) toggle.click();
+}
+
+async function edit(doc) {
+  const dialog = $('#edit');
+  const fields = $('form', dialog).elements;
+  fields.title.value = doc.title;
+  fields.authors.value = doc.authors.join(', ');
+  fields.tags.value = doc.tags.join(', ');
+  dialog.returnValue = '';
+  dialog.onclose = attempt(async () => {
+    if (dialog.returnValue !== 'save') return;
+    await api(`docs/${doc.id}`, { method: 'PATCH', json: { title: fields.title.value, authors: list(fields.authors.value), tags: list(fields.tags.value) } });
+    say('Fiche enregistrée');
+    route();
+  });
+  dialog.showModal();
+  const docs = await api('docs').catch(() => []);
+  $('#all-authors').replaceChildren(...[...new Set(docs.flatMap(d => d.authors))].map(value => h('option', { value })));
+}
+
+/* Routing */
+let visit = 0;
+async function route() {
+  const mine = ++visit;
+  const isCurrent = () => mine === visit;
+  savePosition = null;
+  if (form.matches(':popover-open')) form.hidePopover();
+  document.title = 'Ronéo';
+  const [path, query] = location.hash.slice(1).split('?');
+  const id = path.match(/^\/lire\/(\d+)$/)?.[1];
+  const adding = path === '/ajouter';
+  for (const a of document.querySelectorAll('.bar nav a')) a.ariaCurrent = a.hash === (adding ? '#/ajouter' : id ? '' : '#/') ? 'page' : null;
+  scrollTo(0, 0);
+  try {
+    if (id) await read(id, isCurrent);
+    else if (adding) await add(new URLSearchParams(query), isCurrent);
+    else await library();
+  } catch (e) {
+    if (isCurrent()) app.replaceChildren(h('p', { role: 'alert' }, e.message));
+  }
+}
+addEventListener('hashchange', route);
+route();

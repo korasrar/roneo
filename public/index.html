@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ronéo</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/fonts/@fontsource-variable/bricolage-grotesque/wdth.css">
+<link rel="stylesheet" href="/fonts/@fontsource-variable/literata/index.css">
+<link rel="stylesheet" href="/fonts/@fontsource-variable/literata/wght-italic.css">
+<link rel="stylesheet" href="/fonts/@fontsource-variable/eb-garamond/index.css">
+<link rel="stylesheet" href="/fonts/@fontsource-variable/eb-garamond/wght-italic.css">
+<link rel="stylesheet" href="/fonts/@fontsource-variable/atkinson-hyperlegible-next/index.css">
+<link rel="stylesheet" href="/fonts/@fontsource-variable/atkinson-hyperlegible-next/wght-italic.css">
+<link rel="stylesheet" href="/fonts/@fontsource/opendyslexic/index.css">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#/">Ronéo</a>
+  <nav aria-label="Navigation principale">
+    <a href="#/">Bibliothèque</a>
+    <a href="#/ajouter">Ajouter</a>
+  </nav>
+  <button type="button" popovertarget="settings">Mise en forme</button>
+</header>
+<main id="app"></main>
+<p id="status" role="status"></p>
+
+<form id="settings" popover aria-label="Mise en forme">
+  <h2>Mise en forme</h2>
+  <label>Police
+    <select name="font">
+      <option value="'Literata Variable', serif">Literata</option>
+      <option value="'EB Garamond Variable', serif">EB Garamond</option>
+      <option value="'Atkinson Hyperlegible Next Variable', sans-serif">Atkinson Hyperlegible</option>
+      <option value="'Bricolage Grotesque Variable', sans-serif">Bricolage Grotesque</option>
+      <option value="OpenDyslexic, sans-serif">OpenDyslexic</option>
+      <option value="ui-monospace, monospace">Chasse fixe</option>
+    </select>
+  </label>
+  <label>Autre police installée sur l’ordinateur
+    <input name="customFont" placeholder="Nom exact, par exemple Garamond" autocomplete="off">
+  </label>
+  <label>Taille <output></output><input type="range" name="size" min="14" max="34" step="1" data-unit="px"></label>
+  <label>Interligne <output></output><input type="range" name="leading" min="1.1" max="2.4" step="0.05" data-unit=""></label>
+  <label>Largeur de ligne <output></output><input type="range" name="width" min="30" max="110" step="1" data-unit="ch"></label>
+  <label>Espace entre les lettres <output></output><input type="range" name="tracking" min="0" max="0.12" step="0.01" data-unit="em"></label>
+  <label>Alignement
+    <select name="align"><option value="start">À gauche</option><option value="justify">Justifié</option></select>
+  </label>
+  <label>Paragraphes
+    <select name="paragraphs"><option value="space">Espacés</option><option value="indent">Alinéa, sans espace</option></select>
+  </label>
+  <label>Papier
+    <select name="theme"><option value="white">Blanc</option><option value="yellow">Jaune paille</option><option value="green">Vert pâle</option><option value="night">Nuit</option></select>
+  </label>
+  <button type="reset">Rétablir les réglages d’origine</button>
+</form>
+
+<dialog id="edit" aria-labelledby="edit-title">
+  <form method="dialog">
+    <h2 id="edit-title">Modifier la fiche</h2>
+    <label>Titre <input name="title" required></label>
+    <label>Auteurs, séparés par des virgules <input name="authors" list="all-authors"></label>
+    <label>Tags, séparés par des virgules <input name="tags"></label>
+    <datalist id="all-authors"></datalist>
+    <div class="actions"><button value="save" class="primary">Enregistrer</button><button value="cancel" formnovalidate>Annuler</button></div>
+  </form>
+</dialog>
+</body>
+</html>

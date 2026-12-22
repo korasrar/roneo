@@ -1,0 +1,37 @@
+# Ronéo
+
+Bibliothèque personnelle pour réunir, trier et lire des textes venus d'archives en ligne et de PDF.
+
+- **Sources** : libcom.org, marxists.org (toutes langues), theanarchistlibrary.org et ses sites frères, toute autre page web, PDF en ligne ou sur l'ordinateur.
+- **Tri** : auteur, tag, source, format, durée de lecture, recherche dans le texte intégral.
+- **Lecture** : police, taille, interligne, largeur, alignement, paragraphes, couleur du papier. Le texte des PDF est extrait pour suivre ces réglages ; les pages d'origine restent consultables.
+
+## Lancer
+
+Node.js 24.15 ou plus récent.
+
+```sh
+npm install
+npm start      # http://localhost:4848
+npm test
+```
+
+`PORT` change le port. `RONEO_DATA` change le dossier des données (par défaut `data/`, hors de git : à sauvegarder soi-même).
+
+L'application n'a pas de compte ni de mot de passe : elle n'écoute que sur `127.0.0.1` et ne doit pas être exposée telle quelle sur Internet.
+
+## Ajouter
+
+« Ajouter » ouvre une archive ou une adresse. Sur une page d'index, cochez les textes voulus : « Ajouter » crée une fiche par texte, « Réunir en un seul livre » assemble les chapitres dans l'ordre de la page. Les archives sont interrogées au plus une fois par seconde.
+
+## Importer le torrent d'Anarchist Library
+
+L'archive (environ 13 Go compressés, toutes langues, mise à jour chaque trimestre) se télécharge avec un client BitTorrent : <https://theanarchistlibrary.org/torrent/tal.torrent>. Seuls deux types de fichiers sont utiles :
+
+```sh
+mkdir tal
+tar -xzf tal-*.tar.gz -C tal --wildcards '*.muse' '*.bare.html'
+npm run import-torrent -- tal --lang=fr      # ou --lang=fr,en
+```
+
+L'import peut être interrompu puis relancé : les textes déjà présents sont ignorés.

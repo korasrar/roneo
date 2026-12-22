@@ -1,0 +1,26 @@
+{
+  "name": "roneo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bibliothèque personnelle : réunir, trier et lire des textes en ligne et des PDF",
+  "scripts": {
+    "start": "node server.js",
+    "import-torrent": "node import-torrent.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=24.15"
+  },
+  "dependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-next": "^5.3.1",
+    "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "@fontsource-variable/eb-garamond": "^5.3.1",
+    "@fontsource-variable/literata": "^5.3.1",
+    "@fontsource/opendyslexic": "^5.3.1",
+    "@mozilla/readability": "^0.6.0",
+    "dompurify": "^3.5.2",
+    "jsdom": "^31.3.0",
+    "pdfjs-dist": "^6.5.438"
+  }
+}
