@@ -127,7 +127,18 @@ const GENERIC = {
   isList: () => true,
 };
 
-function collectLinks(doc, url, site) {
+/** Links only, optionally from one part of the page. */
+export function parseLinks(buffer, contentType, pageUrl, rootSelector) {
+  const { document: doc } = new JSDOM(buffer, { url: pageUrl, contentType }).window;
+  const url = new URL(pageUrl);
+  const site = SITES.find(s => s.test(doc, url)) ?? GENERIC;
+  return linkMap(doc, url, rootSelector ? { ...site, linkRoot: () => doc.querySelector(rootSelector) } : site);
+}
+
+const collectLinks = (doc, url, site) => linkMap(doc, url, site).map(({ names, ...link }) => link);
+
+/** names: every wording used for the same address, such as Marx and Engels sharing one page. */
+function linkMap(doc, url, site) {
   const found = new Map();
   for (const a of site.linkRoot(doc)?.querySelectorAll('a[href], area[href]') ?? []) {
     for (const n of a.querySelectorAll('.badge')) n.textContent = `(${clean(n.textContent)})`;
@@ -137,14 +148,15 @@ function collectLinks(doc, url, site) {
     u.hash = '';
     site.canonical?.(u);
     const href = u.href;
-    if (href === noHash(url.href) || found.has(href)) continue;
+    if (href === noHash(url.href)) continue;
+    if (found.has(href)) { found.get(href).names.add(title); continue; }
     const pdf = /\.pdf$/i.test(u.pathname);
     if (/\.(jpe?g|png|gif|epub|mobi|prc|docx?|zip|mp3|muse|tex)$/i.test(u.pathname)) continue;
     if (u.hostname !== url.hostname && !pdf) continue;
     if (site.skipLink?.(a, u)) continue;
     const text = pdf || !site.isText || site.isText(u);
     const list = !pdf && (!site.isList || site.isList(u));
-    if (text || list) found.set(href, { url: href, title, text, list });
+    if (text || list) found.set(href, { url: href, title, names: new Set([title]), text, list, menu: Boolean(a.closest('nav, aside, footer, [role=navigation]')) });
   }
   return [...found.values()];
 }

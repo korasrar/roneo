@@ -265,8 +265,122 @@ const SHELF = [
 ];
 const exploreHref = url => `#/ajouter?url=${encodeURIComponent(url)}`;
 
+const KINDS = { author: 'Auteur', theme: 'Thème' };
+const MAX_LISTS = 30, MAX_PAGES = 8; // volunteers run these sites: do not walk through everything at once
+
+/** Search form for all archives at once, shown on top of the Add page. */
+function catalogForm(kind, q) {
+  const input = h('input', { type: 'search', name: 'q', value: q, required: true, placeholder: 'Malatesta, féminisme…' });
+  input.setAttribute('aria-label', 'Nom ou thème à chercher dans toutes les archives');
+  return h('form', { onsubmit: e => {
+    e.preventDefault();
+    const target = `#/ajouter?${new URLSearchParams({ [new FormData(e.target).get('kind')]: input.value.trim() })}`;
+    if (location.hash === target) route(); else location.hash = target;
+  } }, input, h('span', { className: 'kinds' }, Object.entries(KINDS).map(([value, label]) =>
+    h('label', {}, h('input', { type: 'radio', name: 'kind', value, checked: value === kind }), label))),
+    h('button', { className: 'primary' }, 'Chercher partout'));
+}
+
+async function catalog(kind, q, result, isCurrent) {
+  const skipped = new Set(); // addresses the reader unticked
+  const status = h('p', { role: 'status' });
+  const gatherButton = h('button', { type: 'button', className: 'primary' });
+  const groups = h('div');
+  result.replaceChildren(h('h2', {}, `${KINDS[kind]} : ${q}`), status, gatherButton, groups);
+  let sources = [];
+  const picked = () => sources.flatMap(s => s.results.map(r => ({ ...r, source: s.name }))).filter(r => !skipped.has(r.url));
+  const refresh = () => {
+    const entries = picked(), lists = entries.filter(e => !e.text).length;
+    gatherButton.hidden = !entries.length;
+    gatherButton.disabled = lists > MAX_LISTS;
+    gatherButton.textContent = lists > MAX_LISTS ? `Décochez des résultats pour rassembler les textes (${lists} listes, ${MAX_LISTS} au maximum)` : 'Rassembler les textes des résultats cochés';
+  };
+  gatherButton.onclick = () => gather(`${KINDS[kind]} : ${q}`, picked(), result, isCurrent);
+
+  let drawn = '';
+  for (;;) {
+    sources = await api(`catalog?${new URLSearchParams({ kind, q })}`);
+    if (!isCurrent() || !groups.isConnected) return;
+    const loading = sources.filter(s => s.state === 'loading').length;
+    const failed = sources.filter(s => s.state === 'failed').map(s => s.name);
+    const total = sources.reduce((n, s) => n + s.results.length, 0);
+    status.textContent = [
+      total || !loading ? `${count(total, 'résultat')} dans ${count(sources.filter(s => s.results.length).length, 'source')}.` : '',
+      loading ? `Première lecture des index : encore ${count(loading, 'source')}…` : '',
+      failed.length ? `Sans réponse : ${failed.join(', ')}. Relancez la recherche dans une minute.` : '',
+      !total && !loading ? 'Essayez un seul mot, ou le nom de famille.' : '',
+    ].filter(Boolean).join(' ');
+    // Redraw only when something arrived, so focus and scrolling stay put.
+    const now = JSON.stringify(sources.map(s => s.results.length));
+    if (now !== drawn) {
+      drawn = now;
+      groups.replaceChildren(...sources.filter(s => s.results.length).map(s => {
+        const items = h('ul', { className: 'links' });
+        const show = n => items.replaceChildren(...s.results.slice(0, n).map(r => {
+          const box = h('input', { type: 'checkbox', checked: !skipped.has(r.url), onchange: () => { skipped[box.checked ? 'delete' : 'add'](r.url); refresh(); } });
+          const open = h('a', { href: exploreHref(r.url) }, 'Ouvrir');
+          open.setAttribute('aria-label', `Ouvrir ${r.title}`);
+          return h('li', {}, h('label', {}, box, r.title), open);
+        }));
+        show(10);
+        const toggleAll = h('button', { type: 'button', onclick: () => {
+          const off = s.results.some(r => !skipped.has(r.url));
+          for (const r of s.results) skipped[off ? 'add' : 'delete'](r.url);
+          show(items.children.length);
+          refresh();
+        } }, 'Tout cocher ou décocher');
+        const more = s.results.length > 10 && h('button', { type: 'button', onclick: () => { show(PAGE); more.remove(); } }, `Voir les ${Math.min(PAGE, s.results.length)} premiers`);
+        return h('section', { className: 'source' }, h('h3', {}, `${s.name} (${s.results.length.toLocaleString('fr')})`), items, h('div', { className: 'actions' }, toggleAll, more || []));
+      }));
+    }
+    refresh();
+    if (!loading) return;
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+
+const pageNumber = url => Number(url.match(/[?&/]page[=/](\d+)/)?.[1] ?? 0);
+const withoutPage = url => url.replace(/([?&/])page[=/]\d+\/?/, '$1').replace(/[?&/]+$/, '');
+
+/** Opens every chosen author or theme page and shows all their texts in one list. */
+async function gather(title, entries, result, isCurrent) {
+  const texts = new Map();
+  const notes = [];
+  const add = (link, source) => { if (!texts.has(link.url)) texts.set(link.url, { ...link, source }); };
+  for (const e of entries.filter(e => e.text)) add({ url: e.url, title: e.title, text: true }, e.source);
+  const lists = entries.filter(e => !e.text);
+  const status = h('p', { role: 'status' });
+  result.replaceChildren(h('h2', {}, title), status);
+  let done = 0;
+  const progress = () => { status.textContent = `Lecture des listes : ${done} sur ${lists.length}, ${count(texts.size, 'texte')}…`; };
+  progress();
+  const readList = async entry => {
+    let url = entry.url;
+    try {
+      for (let n = 0; url && isCurrent(); n++) {
+        if (n === MAX_PAGES) { notes.push(`${entry.source}, ${entry.title} : seules les ${MAX_PAGES} premières pages sont lues.`); break; }
+        const page = await api('inspect', { method: 'POST', json: { url } });
+        for (const l of page.links) if (l.text && !l.menu && withoutPage(l.url) !== withoutPage(entry.url)) add(l, entry.source);
+        url = page.links.filter(l => withoutPage(l.url) === withoutPage(entry.url) && pageNumber(l.url) > pageNumber(url))
+          .sort((a, b) => pageNumber(a.url) - pageNumber(b.url))[0]?.url;
+        progress();
+      }
+    } catch (e) { notes.push(`${entry.source}, ${entry.title} : ${e.message}`); }
+    done++;
+    progress();
+  };
+  // Archives are read side by side, each one page at a time.
+  await Promise.all([...Map.groupBy(lists, e => new URL(e.url).host).values()].map(async group => { for (const e of group) await readList(e); }));
+  if (!isCurrent()) return;
+  status.textContent = notes.join(' ');
+  if (texts.size) result.append(picker({ links: [...texts.values()] }));
+  else status.textContent ||= 'Aucun texte trouvé dans ces listes.';
+}
+
 async function add(params, isCurrent) {
   const url = params.get('url') ?? '';
+  const kind = Object.keys(KINDS).find(k => params.get(k));
+  const q = params.get(kind) ?? '';
   const result = h('section');
   const address = h('input', { type: 'text', inputMode: 'url', value: url, required: true, placeholder: 'https://libcom.org/article/…' });
   address.setAttribute('aria-label', 'Adresse de la page ou du PDF');
@@ -283,16 +397,18 @@ async function add(params, isCurrent) {
   }) });
   app.replaceChildren(h('div', { className: 'add' },
     h('h1', {}, 'Ajouter des textes'),
-    h('section', {}, h('form', { onsubmit: e => {
+    h('section', {}, h('h2', {}, 'Chercher dans toutes les archives'), catalogForm(kind ?? 'author', q)),
+    !kind && h('section', {}, h('h2', {}, 'Ouvrir une adresse'), h('form', { onsubmit: e => {
       e.preventDefault();
       const value = address.value.trim();
       const target = exploreHref(/^https?:\/\//.test(value) ? value : `https://${value}`);
       if (location.hash === target) route(); else location.hash = target;
     } }, address, h('button', { className: 'primary' }, 'Ouvrir l’adresse'))),
     result,
-    !url && h('section', {}, h('h2', {}, 'Parcourir une archive'), h('ul', { className: 'shelf' }, SHELF.map(([name, links]) =>
+    !url && !kind && h('section', {}, h('h2', {}, 'Parcourir une archive'), h('ul', { className: 'shelf' }, SHELF.map(([name, links]) =>
       h('li', {}, h('b', {}, name), links.map(([label, href]) => h('a', { href: exploreHref(href) }, label)))))),
-    !url && h('section', {}, h('h2', {}, 'Depuis cet ordinateur'), h('label', {}, 'Choisir un ou plusieurs PDF', files))));
+    !url && !kind && h('section', {}, h('h2', {}, 'Depuis cet ordinateur'), h('label', {}, 'Choisir un ou plusieurs PDF', files))));
+  if (kind) return catalog(kind, q, result, isCurrent);
   if (!url) return;
   result.append(h('p', { role: 'status' }, 'Ouverture de la page…'));
   try {
@@ -337,7 +453,7 @@ function picker(page, fields) {
   const note = h('p', { className: 'muted' });
   const filter = h('input', { type: 'search', placeholder: 'Filtrer les liens', oninput: () => draw() });
   filter.setAttribute('aria-label', 'Filtrer les liens');
-  const visible = () => page.links.filter(l => plain(l.title).includes(plain(filter.value)));
+  const visible = () => page.links.filter(l => plain(`${l.title} ${l.source ?? ''}`).includes(plain(filter.value)));
   const importAll = h('button', { type: 'button', className: 'primary' });
   const merge = h('button', { type: 'button' }, 'Réunir en un seul livre');
   const refresh = () => {
@@ -353,7 +469,7 @@ function picker(page, fields) {
       if (!l.text) return h('li', {}, open);
       open.setAttribute('aria-label', `Ouvrir ${l.title}`);
       const box = h('input', { type: 'checkbox', checked: chosen.has(l.url), disabled: l.known, onchange: () => { box.checked ? chosen.set(l.url, l) : chosen.delete(l.url); refresh(); } });
-      return h('li', {}, h('label', {}, box, l.title, l.known && h('span', { className: 'muted' }, 'déjà ajouté')), open);
+      return h('li', {}, h('label', {}, box, l.title, l.source && h('span', { className: 'muted' }, l.source), l.known && h('span', { className: 'muted' }, 'déjà ajouté')), open);
     }));
     refresh();
   }
@@ -386,7 +502,7 @@ function picker(page, fields) {
   draw();
   const all = h('button', { type: 'button', onclick: () => { for (const l of visible().slice(0, PAGE)) if (l.text && !l.known) chosen.set(l.url, l); draw(); } }, 'Tout cocher');
   const none = h('button', { type: 'button', onclick: () => { chosen.clear(); draw(); } }, 'Tout décocher');
-  return h('section', {}, h('h2', {}, 'Liens de cette page'), h('div', { className: 'links-tools' }, filter, all, none, importAll, merge), note, items);
+  return h('section', {}, h('h2', {}, page.url ? 'Liens de cette page' : 'Textes trouvés'), h('div', { className: 'links-tools' }, filter, all, none, importAll, page.url ? merge : []), note, items);
 }
 
 /* Reader */

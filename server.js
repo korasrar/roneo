@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { searchCatalog } from './catalog.js';
 import { escapeHtml, parsePage, parsePdf } from './extract.js';
 import { allLists, changeList, chooseLists, createList, db, findByUrl, getDoc, inflate, META, pdfPath, remove, save, transaction, UserError } from './store.js';
 
@@ -42,7 +43,7 @@ async function download(address) {
   const { host } = new URL(url);
   const at = Math.max(Date.now(), nextSlot.get(host) ?? 0);
   nextSlot.set(host, at + 1000);
-  await sleep(at - Date.now());
+  await sleep(Math.max(0, at - Date.now()));
   let res;
   try {
     res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Roneo/1.0)' }, signal: AbortSignal.timeout(120_000) });
@@ -199,6 +200,11 @@ async function api(req, url) {
     case 'DELETE lists/:id': changeList(list); return allLists();
     case 'POST bulk': return bulk(await readJson(req));
     case 'GET search': return search(url.searchParams.get('q') ?? '');
+    case 'GET catalog': {
+      const kind = url.searchParams.get('kind');
+      if (!['author', 'theme'].includes(kind)) throw new UserError('Recherche invalide.');
+      return searchCatalog(kind, url.searchParams.get('q') ?? '', download);
+    }
     case 'POST inspect': return inspect(await readJson(req));
     case 'POST import': return importUrl(await readJson(req));
     case 'POST pdf': return upload(req, url.searchParams);

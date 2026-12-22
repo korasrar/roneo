@@ -24,7 +24,9 @@ L'application n'a pas de compte ni de mot de passe : elle n'écoute que sur `127
 
 ## Ajouter
 
-« Ajouter » ouvre une archive ou une adresse. Sur une page d'index, cochez les textes voulus : « Ajouter » crée une fiche par texte, « Réunir en un seul livre » assemble les chapitres dans l'ordre de la page. Les archives sont interrogées au plus une fois par seconde.
+« Ajouter » ouvre une archive ou une adresse. Sur une page d'index, cochez les textes voulus : « Ajouter » crée une fiche par texte, « Réunir en un seul livre » assemble les chapitres dans l'ordre de la page. « Chercher dans toutes les archives » compare un nom ou un thème aux index publiés par les archives, sans tenir compte des majuscules, des accents ni des variantes courantes (Bakounine, Bakunin). « Rassembler » ouvre les listes trouvées et réunit leurs textes. Les index sont lus à la première recherche puis gardés une semaine ; `catalog.js` contient la liste des sources.
+
+Les archives sont interrogées au plus une fois par seconde.
 
 ## Importer le torrent d'Anarchist Library
 
