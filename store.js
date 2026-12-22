@@ -20,14 +20,20 @@ db.exec(`
   CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(title, authors, text, tokenize = 'unicode61 remove_diacritics 2');
 `);
 
+// Columns added since 1.0.
+const columns = new Set(db.prepare('PRAGMA table_info(doc)').all().map(c => c.name));
+for (const [name, type] of [['lists', "TEXT NOT NULL DEFAULT '[]'"], ['mark', 'REAL'], ['page', 'INTEGER']]) {
+  if (!columns.has(name)) db.exec(`ALTER TABLE doc ADD COLUMN ${name} ${type}`);
+}
+
 export class UserError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
 
 export const pdfPath = id => path.join(DATA, 'pdf', `${id}.pdf`);
 
-export const META = 'id, url, source, title, authors, tags, lang, words, pdf, added';
-export const inflate = row => row && { ...row, authors: JSON.parse(row.authors), tags: JSON.parse(row.tags) };
+export const META = 'id, url, source, title, authors, tags, lang, words, pdf, added, lists, mark, page';
+export const inflate = row => row && { ...row, authors: JSON.parse(row.authors), tags: JSON.parse(row.tags), lists: JSON.parse(row.lists) };
 export const getDoc = (id, cols = META) => {
   const doc = inflate(db.prepare(`SELECT ${cols} FROM doc WHERE id = ?`).get(id));
   if (!doc) throw new UserError('Ce texte n’est plus dans la bibliothèque.', 404);

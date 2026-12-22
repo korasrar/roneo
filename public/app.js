@@ -71,8 +71,9 @@ form.addEventListener('submit', e => e.preventDefault());
 form.addEventListener('reset', e => { e.preventDefault(); delete localStorage.settings; applySettings(DEFAULTS); });
 
 /* Library */
-const view = { q: '', sort: 'added', authors: new Set(), tags: new Set(), source: new Set(), format: new Set() };
+const view = { q: '', sort: 'added', lists: new Set(), authors: new Set(), tags: new Set(), source: new Set(), format: new Set() };
 const FACETS = [
+  ['lists', 'Liste', d => d.lists],
   ['authors', 'Auteur', d => d.authors.length ? d.authors : ['Sans auteur']],
   ['tags', 'Tag', d => d.tags],
   ['source', 'Source', d => [d.source]],
@@ -109,7 +110,7 @@ async function library() {
 
   const cover = d => h('li', {}, h('a', { className: `cover stock-${stocks.indexOf(d.source) % 6}`, href: `#/lire/${d.id}` },
     h('strong', { lang: d.lang }, d.title), h('span', { className: 'by' }, d.authors.join(', ')),
-    h('small', {}, d.source, h('br'), duration(d.words))));
+    h('small', {}, d.source, h('br'), duration(d.words), (d.mark != null || d.page) && [h('br'), 'Marque-page posé'])));
 
   function draw() {
     const found = docs.filter(d => (!hits || hits.has(d.id)) && FACETS.every(f => matches(d, f))).sort(SORTS[view.sort][1]);
@@ -290,6 +291,85 @@ function picker(page, fields) {
 }
 
 /* Reader */
+const DEFAULT_LISTS = ['À lire', 'Lu'];
+const BLOCKS = 'p, h1, h2, h3, h4, h5, h6, li, dd, pre, blockquote, td, div';
+const BAR = 80; // height hidden behind the top bar
+
+/** Lists and tags of one text, saved as soon as they change. */
+async function shelving(doc) {
+  const docs = await api('docs').catch(() => []);
+  const box = h('div', { className: 'shelving' });
+  const known = key => [...new Set([...(key === 'lists' ? DEFAULT_LISTS : []), ...docs.flatMap(d => d[key]), ...doc[key]])];
+  const change = (key, values, focus) => attempt(async () => {
+    try {
+      Object.assign(doc, await api(`docs/${doc.id}`, { method: 'PATCH', json: { [key]: values } }));
+    } finally {
+      draw();
+      $(focus, box)?.focus();
+    }
+  })();
+  // Reuse the existing spelling, so "a lire" does not create a second "À lire".
+  const adder = (key, label, button) => {
+    const input = h('input', { name: key, required: true, placeholder: label, autocomplete: 'off' });
+    input.setAttribute('aria-label', label);
+    input.setAttribute('list', `known-${key}`);
+    return h('form', { onsubmit: e => {
+      e.preventDefault();
+      const values = list(input.value).map(v => known(key).find(k => plain(k) === plain(v)) ?? v);
+      if (values.length) change(key, [...doc[key], ...values], `input[name=${key}]`);
+    } }, input, h('datalist', { id: `known-${key}` }, known(key).map(value => h('option', { value }))), h('button', {}, button));
+  };
+  function draw() {
+    const lists = known('lists');
+    box.replaceChildren(
+      h('fieldset', {}, h('legend', {}, 'Listes'), lists.map((name, i) => {
+        const check = h('input', { id: `list-${i}`, type: 'checkbox', checked: doc.lists.includes(name), onchange: () =>
+          change('lists', check.checked ? [...doc.lists, name] : doc.lists.filter(l => l !== name), `#list-${i}`) });
+        return h('label', {}, check, name);
+      }), adder('lists', 'Nouvelle liste', 'Créer la liste')),
+      h('fieldset', {}, h('legend', {}, 'Tags'), doc.tags.map(tag => {
+        const drop = h('button', { type: 'button', className: 'tag', onclick: () => change('tags', doc.tags.filter(t => t !== tag), 'input[name=tags]') }, `${tag} ×`);
+        drop.setAttribute('aria-label', `Retirer le tag ${tag}`);
+        return drop;
+      }), adder('tags', 'Nouveau tag', 'Ajouter le tag')));
+  }
+  draw();
+  return box;
+}
+
+/** Bookmark = index of a block in the text + how far into it, so it does not depend on font or window size. */
+function bookmarking(doc, text) {
+  const blocks = [...text.querySelectorAll(BLOCKS)];
+  const bar = h('div', { className: 'bookmark' });
+  const store = json => api(`docs/${doc.id}`, { method: 'PATCH', json }).then(d => Object.assign(doc, d));
+  const go = () => {
+    const el = blocks[Math.floor(doc.mark)];
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    scrollTo(0, scrollY + rect.top + (doc.mark % 1) * rect.height - BAR);
+  };
+  const set = attempt(async () => {
+    const i = Math.max(0, blocks.findLastIndex(el => { const r = el.getBoundingClientRect(); return r.height && r.top <= BAR + 1; }));
+    const rect = blocks[i]?.getBoundingClientRect();
+    if (!rect) return;
+    await store({ mark: i + Math.min(0.999, Math.max(0, (BAR - rect.top) / (rect.height || 1))) });
+    draw();
+    say('Marque-page posé');
+  });
+  function draw() {
+    for (const el of text.querySelectorAll('.marked')) el.classList.remove('marked');
+    const marked = doc.mark != null;
+    if (marked) blocks[Math.floor(doc.mark)]?.classList.add('marked');
+    bar.replaceChildren(...[
+      h('button', { type: 'button', className: 'primary', onclick: set }, marked ? 'Déplacer le marque-page ici' : 'Poser un marque-page ici'),
+      marked && h('button', { type: 'button', onclick: go }, 'Y aller'),
+      marked && h('button', { type: 'button', onclick: attempt(async () => { await store({ mark: null }); draw(); say('Marque-page retiré'); }) }, 'Retirer'),
+    ].filter(Boolean));
+  }
+  draw();
+  return { bar, go, store };
+}
+
 let savePosition;
 addEventListener('scroll', () => savePosition?.(), { passive: true });
 
@@ -309,11 +389,24 @@ async function read(id, isCurrent) {
   const headings = [...text.querySelectorAll('h1, h2, h3')].filter(el => el.textContent.trim());
   const toc = headings.length > 2 && h('details', { className: 'toc' }, h('summary', {}, 'Sommaire'), h('ol', {}, headings.map(el =>
     h('li', { className: el.tagName === 'H3' ? 'sub' : '' }, h('a', { href: location.hash, onclick: e => { e.preventDefault(); el.scrollIntoView(); } }, el.textContent)))));
-  const pages = doc.pdf ? h('iframe', { className: 'pages', src: `/pdf/${doc.id}`, title: `Pages de ${doc.title}`, hidden: true }) : null;
+  const shelves = await shelving(doc);
+  if (!isCurrent()) return;
+  const { bar, go, store } = bookmarking(doc, text);
+  // The browser's PDF viewer does not reveal its current page, so the reader types it.
+  const pageField = h('input', { type: 'number', min: 1, step: 1, value: doc.page ?? '' });
+  const pages = doc.pdf ? h('div', { hidden: true },
+    h('form', { className: 'actions page-mark', onsubmit: attempt(async e => {
+      e.preventDefault();
+      await store({ page: pageField.value ? Number(pageField.value) : null });
+      say(doc.page ? `Marque-page posé à la page ${doc.page}` : 'Marque-page retiré');
+    }) }, h('label', {}, 'Je me suis arrêté à la page', pageField), h('button', {}, 'Enregistrer')),
+    h('iframe', { className: 'pages', title: `Pages de ${doc.title}` })) : null;
   const toggle = pages && h('button', { type: 'button', onclick: () => {
     savePosition = null;
     pages.hidden = !pages.hidden;
-    text.hidden = !pages.hidden;
+    const frame = $('iframe', pages); // loaded once visible: a hidden viewer ignores #page
+    if (!frame.src) frame.src = `/pdf/${doc.id}${doc.page ? `#page=${doc.page}` : ''}`;
+    text.hidden = bar.hidden = !pages.hidden;
     toggle.textContent = pages.hidden ? 'Voir les pages d’origine' : 'Voir le texte';
     if (pages.hidden) track();
   } }, 'Voir les pages d’origine');
@@ -327,10 +420,10 @@ async function read(id, isCurrent) {
   const article = h('article', { className: 'reader' }, h('header', {},
     h('h1', { lang: doc.lang }, doc.title),
     h('p', {}, doc.authors.join(', ')),
-    h('p', { className: 'muted' }, [doc.source, duration(doc.words), doc.tags.join(', ')].filter(Boolean).join('. ')),
+    h('p', { className: 'muted' }, [doc.source, duration(doc.words)].filter(Boolean).join('. ')),
     h('div', { className: 'actions' }, toggle, h('button', { type: 'button', onclick: () => edit(doc) }, 'Modifier la fiche'), remove,
-      doc.url && h('a', { href: doc.url, target: '_blank', rel: 'noopener' }, 'Page d’origine')), toc), text);
-  app.replaceChildren(article, ...(pages ? [pages] : []));
+      doc.url && h('a', { href: doc.url, target: '_blank', rel: 'noopener' }, 'Page d’origine')), shelves, toc), text);
+  app.replaceChildren(article, ...(pages ? [pages] : []), bar);
 
   // Position is stored relative to the text height, so it survives a change of font or size.
   const key = `position:${id}`;
@@ -345,6 +438,7 @@ async function read(id, isCurrent) {
   if (!isCurrent()) return;
   const saved = Number(localStorage[key]);
   if (saved > 0) scrollTo(0, text.offsetTop + saved * text.offsetHeight);
+  else if (doc.mark != null) go();
   track();
   if (pages && !doc.words) toggle.click();
 }

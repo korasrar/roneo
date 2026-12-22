@@ -133,13 +133,20 @@ function search(q) {
   return query ? db.prepare('SELECT rowid AS id FROM fts WHERE fts MATCH ? ORDER BY rank').all(query).map(r => r.id) : [];
 }
 
+function position(value, valid) {
+  if (value !== null && !(valid(value) && value >= 0)) throw new UserError('Marque-page invalide.');
+  return value;
+}
+
+/** Only the fields present in body change. */
 function update(id, body) {
-  getDoc(id);
-  const title = typeof body.title === 'string' && body.title.trim();
+  const doc = { ...getDoc(id), ...body };
+  const title = typeof doc.title === 'string' && doc.title.trim();
   if (!title) throw new UserError('Le titre est obligatoire.');
-  const authors = names(body.authors), tags = names(body.tags);
-  db.prepare('UPDATE doc SET title = ?, authors = ?, tags = ? WHERE id = ?').run(title, JSON.stringify(authors), JSON.stringify(tags), id);
-  db.prepare('UPDATE fts SET title = ?, authors = ? WHERE rowid = ?').run(title, authors.join(', '), id);
+  const authors = names(doc.authors), tags = names(doc.tags), lists = names(doc.lists);
+  db.prepare('UPDATE doc SET title = ?, authors = ?, tags = ?, lists = ?, mark = ?, page = ? WHERE id = ?')
+    .run(title, JSON.stringify(authors), JSON.stringify(tags), JSON.stringify(lists), position(doc.mark, Number.isFinite), position(doc.page, Number.isSafeInteger), id);
+  if ('title' in body || 'authors' in body) db.prepare('UPDATE fts SET title = ?, authors = ? WHERE rowid = ?').run(title, authors.join(', '), id);
   return getDoc(id);
 }
 

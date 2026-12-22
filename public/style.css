@@ -78,6 +78,19 @@ label:has(> input:not([type=checkbox])), label:has(> select) { display: grid; ga
 .reader > header { margin: 24px 0 40px; font: 16px/1.5 var(--ui); }
 .reader h1 { font-size: clamp(32px, 5vw, 52px); font-weight: 800; font-stretch: 75%; margin: 0 0 12px; overflow-wrap: anywhere; }
 .reader > header p { margin: 0 0 14px; }
+.shelving { display: grid; gap: 12px; margin-top: 20px; }
+.shelving fieldset { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0; padding: 0; border: 0; min-width: 0; }
+.shelving legend { font-weight: 700; padding: 0 0 4px; }
+.shelving label { display: flex; gap: 6px; align-items: center; min-height: 32px; }
+.shelving form { display: flex; gap: 6px; }
+.shelving form input { width: 150px; }
+.tag { min-height: 32px; padding: 2px 10px; background: var(--edge); border-color: transparent; color: var(--text); }
+.tag:hover { border-color: var(--ink); }
+.text .marked { box-shadow: -10px 0 0 var(--paper), -14px 0 0 var(--ink); }
+.bookmark { position: sticky; bottom: 12px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; width: fit-content; margin: 24px auto 0; padding: 8px; background: var(--field); border: 1px solid var(--edge); }
+.page-mark { margin-bottom: 12px; }
+.page-mark label:has(> input) { display: flex; align-items: center; gap: 10px; }
+.page-mark input { width: 90px; }
 .toc { margin-top: 18px; }
 .toc ol { max-height: 50vh; overflow-y: auto; padding-left: 0; list-style: none; }
 .toc .sub { padding-left: 20px; }
@@ -103,7 +116,7 @@ label:has(> input:not([type=checkbox])), label:has(> select) { display: grid; ga
 dialog { width: min(520px, calc(100vw - 32px)); background: var(--field); color: var(--text); border: 1px solid var(--ink); padding: 24px; }
 dialog form { display: grid; gap: 16px; }
 dialog::backdrop { background: #211a3a88; }
-#status { position: fixed; left: 50%; bottom: 20px; translate: -50%; margin: 0; padding: 12px 20px; max-width: calc(100vw - 32px); background: #36207f; color: #fff; z-index: 3; }
+#status { position: fixed; left: 50%; bottom: 84px; translate: -50%; margin: 0; padding: 12px 20px; max-width: calc(100vw - 32px); background: #36207f; color: #fff; z-index: 3; }
 #status:empty { display: none; }
 
 @media (min-width: 900px) { body:has(#settings:popover-open) main { padding-right: 370px; } }
@@ -112,4 +125,4 @@ dialog::backdrop { background: #211a3a88; }
   .covers { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .cover strong { font-size: 19px; }
 }
-@media print { .bar, .reader .actions, .toc { display: none; } }
+@media print { .bar, .reader .actions, .toc, .shelving, .bookmark { display: none; } }
