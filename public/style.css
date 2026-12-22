@@ -42,6 +42,7 @@ main { padding: 24px clamp(16px, 3vw, 40px) 80px; }
 .filters summary { font-size: 18px; cursor: pointer; }
 .options { max-height: 250px; overflow-y: auto; }
 .options label { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; overflow-wrap: anywhere; }
+.options input { flex-shrink: 0; }
 .options span { margin-left: auto; padding-right: 6px; color: var(--muted); }
 .covers { list-style: none; margin: 0 0 24px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 22px; }
 .covers a.cover { color: #36207f; }
@@ -55,6 +56,17 @@ main { padding: 24px clamp(16px, 3vw, 40px) 80px; }
 .empty { max-width: 46ch; }
 .empty h1, .add h1 { font-size: 44px; font-weight: 800; font-stretch: 75%; margin: 0 0 14px; }
 
+.filters fieldset > button { margin-top: 8px; }
+.selection { display: grid; gap: 10px; padding: 14px; margin-bottom: 20px; background: var(--field); border: 1px solid var(--edge); }
+.cover input { position: absolute; right: 10px; bottom: 10px; width: 24px; height: 24px; margin: 0; accent-color: #36207f; }
+label.cover { cursor: pointer; }
+label.cover:has(:checked) { outline: 4px solid var(--ink); outline-offset: 3px; }
+.covers label.cover { display: flex; color: #36207f; }
+#lists ul { list-style: none; margin: 16px 0; padding: 0; }
+#lists .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+#lists .row input { flex: 1 1 160px; }
+#lists [role=status] { min-height: 1.45em; margin: 8px 0; }
+
 /* Add */
 .add { max-width: 860px; }
 .add section { margin-bottom: 40px; }
@@ -63,7 +75,7 @@ main { padding: 24px clamp(16px, 3vw, 40px) 80px; }
 .shelf { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 28px; }
 .shelf li { padding: 8px 0; border-top: 1px solid var(--edge); }
 .shelf b { display: block; }
-.shelf a { margin-right: 12px; line-height: 1.9; }
+.shelf a { display: inline-block; margin-right: 12px; line-height: 1.9; }
 .sheet { background: var(--field); border: 1px solid var(--edge); padding: 20px; display: grid; gap: 14px; margin-bottom: 28px; }
 .sheet h2 { margin: 0; font-size: 26px; }
 .sheet p { margin: 0; }

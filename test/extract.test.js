@@ -46,3 +46,25 @@ test('PDF lines: joins paragraphs across pages, drops headers and page numbers, 
   assert.doesNotMatch(html, /Revue/);
   assert.equal(linesToHtml([[line('Un ........ 3', 90), line('Deux ........ 4', 78)]]), '<p>Un … 3</p>\n<p>Deux … 4</p>');
 });
+
+test('infokiosques: metadata, readable PDF, one link per booklet', () => {
+  const url = 'https://infokiosques.net/spip.php?page=article&id_article=1';
+  const p = page(`<main><div class="cadre-informations"><a href="spip.php?auteur2">Anonyme</a><a href="queer"><strong>Queer</strong> (3)</a></div>
+    <h1>Titre</h1><div class="texte"><p>Résumé</p></div><div class="cadre-consulter"><a href="IMG/a.pdf">version cahier</a><a href="IMG/b.pdf">version page par page</a></div></main>`, url);
+  assert.deepEqual([p.title, p.authors, p.tags, p.pdfUrl, p.text], ['Titre', ['Anonyme'], ['Queer'], 'https://infokiosques.net/IMG/b.pdf', 'Résumé']);
+  const index = page('<main><h1>X</h1><h3><a href="./spip.php?article1">Titre</a></h3><a href="spip.php?page=article&id_article=1">· HTML</a><a href="IMG/a.pdf">· PDF</a><div class="texte">r</div></main>', 'https://infokiosques.net/spip.php?auteur2');
+  assert.deepEqual(index.links.map(l => [l.title, l.url]), [['Titre', url]]);
+  assert.equal(index.text, '');
+});
+
+test('other sites: author, tag and date pages are lists, not texts', () => {
+  const p = page('<main><a href="/author/x/">X</a><a href="/2026/08/">Août</a><a href="/2026/08/01/titre/">Titre</a></main>', 'https://a.example/');
+  assert.deepEqual(p.links.map(l => l.text), [false, false, true]);
+});
+
+test('other sites: site name removed from the title', () => {
+  const title = (t, site) => page(`<head><title>${t}</title><meta property="og:site_name" content="${site}"></head><p>x</p>`, 'https://a.example/').title;
+  assert.equal(title('Texte - Partie 2 - Le Site', 'Le Site'), 'Texte - Partie 2');
+  assert.equal(title('Site : Texte', 'Site'), 'Texte');
+  assert.equal(title('Texte - [Fragments]', ''), 'Texte');
+});

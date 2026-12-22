@@ -2,9 +2,9 @@
 
 Bibliothèque personnelle pour réunir, trier et lire des textes venus d'archives en ligne et de PDF.
 
-- **Sources** : libcom.org, marxists.org (toutes langues), theanarchistlibrary.org et ses sites frères, toute autre page web, PDF en ligne ou sur l'ordinateur.
+- **Sources** : libcom.org, marxists.org (toutes langues), theanarchistlibrary.org et ses sites frères, Infokiosques, Archives autonomes, Wikisource, La Bataille socialiste, Troploin, CrimethInc., lundimatin et quelques autres depuis « Ajouter », toute autre page web, PDF en ligne ou sur l'ordinateur.
 - **Tri** : liste, auteur, tag, source, format, durée de lecture, recherche dans le texte intégral.
-- **Listes et tags** : dans un texte, cochez « À lire », « Lu » ou créez une liste ; ajoutez ou retirez des tags. Une liste existe tant qu'elle contient au moins un texte.
+- **Listes et tags** : dans un texte, cochez « À lire », « Lu » ou créez une liste ; ajoutez ou retirez des tags. « À lire » et « Lu » s'excluent. « Gérer les listes » les renomme ou les supprime ; « Sélectionner » classe plusieurs textes d'un coup.
 - **Marque-page** : un par texte, enregistré avec la bibliothèque. Pour les pages d'origine d'un PDF, on note le numéro de page.
 - **Lecture** : police, taille, interligne, largeur, alignement, paragraphes, couleur du papier. Le texte des PDF est extrait pour suivre ces réglages ; les pages d'origine restent consultables.
 

@@ -90,7 +90,7 @@ const SORTS = {
 const matches = (doc, [key, , get]) => !view[key].size || (key === 'tags' ? [...view.tags].every(t => doc.tags.includes(t)) : get(doc).some(v => view[key].has(v)));
 
 async function library() {
-  const docs = await api('docs');
+  let [docs, listNames] = await Promise.all([api('docs'), api('lists')]);
   if (!docs.length) {
     return app.replaceChildren(h('div', { className: 'empty' },
       h('h1', {}, 'La bibliothèque est vide'),
@@ -98,7 +98,7 @@ async function library() {
       h('a', { href: '#/ajouter' }, 'Ajouter un texte')));
   }
   for (const [key, , get] of FACETS) {
-    const existing = new Set(docs.flatMap(get));
+    const existing = new Set(key === 'lists' ? listNames : docs.flatMap(get));
     for (const v of view[key]) if (!existing.has(v)) view[key].delete(v);
   }
   const stocks = [...new Set(docs.toReversed().map(d => d.source))];
@@ -106,21 +106,24 @@ async function library() {
   const facets = h('div');
   const total = h('p', { className: 'muted', role: 'status' });
   const more = h('button', { type: 'button', onclick: () => { shown += PAGE; draw(); } }, 'Afficher plus de textes');
-  let hits = null, shown = PAGE;
+  let hits = null, shown = PAGE, found = [];
+  let picked = null; // ids chosen in selection mode, null outside of it
+  const selection = h('div', { className: 'selection', hidden: true });
 
-  const cover = d => h('li', {}, h('a', { className: `cover stock-${stocks.indexOf(d.source) % 6}`, href: `#/lire/${d.id}` },
+  const cover = d => h('li', {}, h(picked ? 'label' : 'a', { className: `cover stock-${stocks.indexOf(d.source) % 6}`, ...(!picked && { href: `#/lire/${d.id}` }) },
+    picked && h('input', { type: 'checkbox', checked: picked.has(d.id), onchange: e => { picked[e.target.checked ? 'add' : 'delete'](d.id); drawSelection(); } }),
     h('strong', { lang: d.lang }, d.title), h('span', { className: 'by' }, d.authors.join(', ')),
     h('small', {}, d.source, h('br'), duration(d.words), (d.mark != null || d.page) && [h('br'), 'Marque-page posé'])));
 
   function draw() {
-    const found = docs.filter(d => (!hits || hits.has(d.id)) && FACETS.every(f => matches(d, f))).sort(SORTS[view.sort][1]);
+    found = docs.filter(d => (!hits || hits.has(d.id)) && FACETS.every(f => matches(d, f))).sort(SORTS[view.sort][1]);
     covers.replaceChildren(...found.slice(0, shown).map(cover));
     more.hidden = found.length <= shown;
     total.textContent = found.length ? count(found.length, 'texte') : 'Aucun texte ne correspond. Retirez un filtre ou changez la recherche.';
     const scroll = Object.fromEntries([...facets.querySelectorAll('.options')].map(o => [o.dataset.key, o.scrollTop]));
     const focused = document.activeElement?.dataset.facet;
     facets.replaceChildren(...FACETS.map(([key, label, get]) => {
-      const n = new Map([...view[key]].map(v => [v, 0]));
+      const n = new Map([...(key === 'lists' ? listNames : []), ...view[key]].map(v => [v, 0]));
       const others = key === 'tags' ? found : docs.filter(d => (!hits || hits.has(d.id)) && FACETS.every(f => f[0] === key || matches(d, f)));
       for (const d of others) for (const v of get(d)) n.set(v, (n.get(v) ?? 0) + 1);
       const values = [...n].sort((a, b) => view[key].has(b[0]) - view[key].has(a[0]) || b[1] - a[1] || a[0].localeCompare(b[0], 'fr'));
@@ -130,10 +133,55 @@ async function library() {
         return h('label', {}, box, v, h('span', {}, String(c)));
       }));
       options.dataset.key = key;
-      return values.length > 0 && h('fieldset', {}, h('legend', {}, label), options);
+      return (values.length > 0 || key === 'lists') && h('fieldset', {}, h('legend', {}, label), options,
+        key === 'lists' && h('button', { type: 'button', onclick: () => manageLists(refresh) }, 'Gérer les listes'));
     }).filter(Boolean));
     for (const o of facets.querySelectorAll('.options')) o.scrollTop = scroll[o.dataset.key] ?? 0;
     if (focused) [...facets.querySelectorAll('input')].find(i => i.dataset.facet === focused)?.focus({ preventScroll: true });
+  }
+
+  const refresh = async () => {
+    [docs, listNames] = await Promise.all([api('docs'), api('lists')]);
+    for (const v of view.lists) if (!listNames.includes(v)) view.lists.delete(v);
+    draw();
+    if (picked) drawSelection();
+  };
+
+  const selectButton = h('button', { type: 'button', onclick: () => {
+    picked = picked ? null : new Set();
+    selection.hidden = !picked;
+    selectButton.textContent = picked ? 'Quitter la sélection' : 'Sélectionner';
+    if (picked) drawSelection();
+    draw();
+  } }, 'Sélectionner');
+  const pickedCount = h('b', { role: 'status' });
+  const listChoice = h('select');
+  listChoice.setAttribute('aria-label', 'Liste');
+  const tagField = h('input', { placeholder: 'Tags, séparés par des virgules', autocomplete: 'off' });
+  tagField.setAttribute('aria-label', 'Tags, séparés par des virgules');
+  const apply = (label, change) => h('button', { type: 'button', className: 'apply', onclick: attempt(async () => {
+    const { changed } = await api('bulk', { method: 'POST', json: { ids: [...picked], ...change() } });
+    await refresh();
+    say(`${count(changed, 'texte modifié', 'textes modifiés')}`);
+  }) }, label);
+  const tagChange = key => () => {
+    const values = list(tagField.value);
+    if (!values.length) throw new Error('Écrivez au moins un tag.');
+    const all = [...new Set(docs.flatMap(d => d.tags))];
+    return { [key]: values.map(v => all.find(t => plain(t) === plain(v)) ?? v) };
+  };
+  selection.append(
+    h('div', { className: 'actions' }, pickedCount,
+      h('button', { type: 'button', onclick: () => { for (const d of found) picked.add(d.id); drawSelection(); draw(); } }, 'Tout sélectionner'),
+      h('button', { type: 'button', onclick: () => { picked.clear(); drawSelection(); draw(); } }, 'Tout désélectionner')),
+    h('div', { className: 'actions' }, listChoice, apply('Ajouter à la liste', () => ({ addLists: [listChoice.value] })), apply('Retirer de la liste', () => ({ removeLists: [listChoice.value] }))),
+    h('div', { className: 'actions' }, tagField, apply('Ajouter les tags', tagChange('addTags')), apply('Retirer les tags', tagChange('removeTags'))));
+  function drawSelection() {
+    pickedCount.textContent = count(picked.size, 'texte sélectionné', 'textes sélectionnés');
+    for (const b of selection.querySelectorAll('.apply')) b.disabled = !picked.size;
+    const chosen = listChoice.value;
+    listChoice.replaceChildren(...listNames.map(value => h('option', { value }, value)));
+    if (listNames.includes(chosen)) listChoice.value = chosen;
   }
 
   let timer, request = 0;
@@ -152,8 +200,48 @@ async function library() {
 
   app.replaceChildren(h('div', { className: 'library' },
     h('details', { className: 'filters', open: matchMedia('(min-width: 761px)').matches }, h('summary', {}, 'Filtrer'), facets),
-    h('div', {}, h('div', { className: 'tools' }, input, sort), total, covers, more)));
+    h('div', {}, h('div', { className: 'tools' }, input, sort, selectButton), selection, total, covers, more)));
   await runSearch();
+}
+
+function manageLists(onChange) {
+  const dialog = $('#lists');
+  const status = $('[role=status]', dialog);
+  const create = $('form.row', dialog);
+  const run = async (path, options, message) => {
+    try {
+      draw(await api(path, options));
+      status.textContent = message;
+      await onChange();
+    } catch (e) { status.textContent = e.message; }
+  };
+  const path = name => `lists/${encodeURIComponent(name)}`;
+  function draw(names) {
+    $('ul', dialog).replaceChildren(...names.map(name => {
+      const field = h('input', { value: name, required: true, autocomplete: 'off' });
+      field.setAttribute('aria-label', `Nom de la liste ${name}`);
+      return h('li', {}, h('form', { className: 'row', onsubmit: e => {
+        e.preventDefault();
+        const next = field.value.trim();
+        if (next === name || (names.includes(next) && !confirm(`« ${next} » existe déjà. Réunir les deux listes ?`))) return;
+        if (view.lists.delete(name)) view.lists.add(next);
+        run(path(name), { method: 'PATCH', json: { name: next } }, `« ${name} » devient « ${next} »`);
+      } }, field, h('button', {}, 'Renommer'), h('button', { type: 'button', onclick: () => {
+        if (confirm(`Supprimer la liste « ${name} » ? Ses textes restent dans la bibliothèque.`)) run(path(name), { method: 'DELETE' }, `« ${name} » supprimée`);
+      } }, 'Supprimer')));
+    }));
+  }
+  create.onsubmit = e => {
+    e.preventDefault();
+    const name = create.elements.name.value.trim();
+    run('lists', { method: 'POST', json: { name } }, `« ${name} » créée`);
+    create.reset();
+  };
+  $('button.primary', dialog).onclick = () => dialog.close();
+  status.textContent = '';
+  $('ul', dialog).replaceChildren();
+  dialog.showModal();
+  api('lists').then(draw, e => { status.textContent = e.message; });
 }
 
 /* Add */
@@ -163,6 +251,17 @@ const SHELF = [
   ['Archive des marxistes, en français', [['Auteurs', 'https://www.marxists.org/francais/authors.htm']]],
   ['Bibliothèque anarchiste, en français', [['Auteurs', 'https://fr.anarchistlibraries.net/category/author'], ['Thèmes', 'https://fr.anarchistlibraries.net/category/topic'], ['Récents', 'https://fr.anarchistlibraries.net/latest']]],
   ['The Anarchist Library', [['Auteurs', 'https://theanarchistlibrary.org/category/author'], ['Thèmes', 'https://theanarchistlibrary.org/category/topic'], ['Récents', 'https://theanarchistlibrary.org/latest']]],
+  ['Infokiosques, brochures en français', [['Auteurs', 'https://infokiosques.net/spip.php?page=parauteur'], ['Titres', 'https://infokiosques.net/spip.php?page=partitre'], ['Récents', 'https://infokiosques.net/spip.php?page=pardate']]],
+  ['Archives autonomes, revues et tracts', [['Sommaire', 'https://archivesautonomies.org/']]],
+  ['Wikisource, en français', [['Anarchisme', 'https://fr.wikisource.org/wiki/Catégorie:Anarchisme'], ['Socialisme', 'https://fr.wikisource.org/wiki/Catégorie:Socialisme'], ['Communisme', 'https://fr.wikisource.org/wiki/Catégorie:Communisme']]],
+  ['La Bataille socialiste', [['Brochures', 'https://bataillesocialiste.wordpress.com/brochures/']]],
+  ['Troploin', [['Textes', 'https://www.troploin.fr/textes?page=0']]],
+  ['CrimethInc.', [['En français', 'https://fr.crimethinc.com/languages/francais'], ['Tout', 'https://crimethinc.com/library']]],
+  ['lundimatin', [['Récents', 'https://lundi.am/']]],
+  ['Tendance communiste internationaliste', [['En français', 'https://www.leftcom.org/fr']]],
+  ['Viewpoint Magazine, en anglais', [['Récents', 'https://viewpointmag.com/']]],
+  ['Endnotes, en anglais', [['Dossiers', 'https://endnotes.org.uk/dossiers']]],
+  ['Libertarian Labyrinth, en anglais', [['Récents', 'https://www.libertarian-labyrinth.org/blog/']]],
 ];
 const exploreHref = url => `#/ajouter?url=${encodeURIComponent(url)}`;
 
@@ -291,18 +390,19 @@ function picker(page, fields) {
 }
 
 /* Reader */
-const DEFAULT_LISTS = ['À lire', 'Lu'];
 const BLOCKS = 'p, h1, h2, h3, h4, h5, h6, li, dd, pre, blockquote, td, div';
 const BAR = 80; // height hidden behind the top bar
 
 /** Lists and tags of one text, saved as soon as they change. */
 async function shelving(doc) {
-  const docs = await api('docs').catch(() => []);
+  const [docs, listNames] = await Promise.all([api('docs'), api('lists')]);
+  const all = { lists: new Set(listNames), tags: new Set(docs.flatMap(d => d.tags)) };
   const box = h('div', { className: 'shelving' });
-  const known = key => [...new Set([...(key === 'lists' ? DEFAULT_LISTS : []), ...docs.flatMap(d => d[key]), ...doc[key]])];
+  const known = key => [...all[key]];
   const change = (key, values, focus) => attempt(async () => {
     try {
       Object.assign(doc, await api(`docs/${doc.id}`, { method: 'PATCH', json: { [key]: values } }));
+      for (const v of doc[key]) all[key].add(v);
     } finally {
       draw();
       $(focus, box)?.focus();

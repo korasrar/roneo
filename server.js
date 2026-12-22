@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { escapeHtml, parsePage, parsePdf } from './extract.js';
-import { db, findByUrl, getDoc, inflate, META, pdfPath, remove, save, UserError } from './store.js';
+import { allLists, changeList, chooseLists, createList, db, findByUrl, getDoc, inflate, META, pdfPath, remove, save, transaction, UserError } from './store.js';
 
 const ROOT = import.meta.dirname;
 const PORT = Number(process.env.PORT ?? 4848);
@@ -140,14 +140,34 @@ function position(value, valid) {
 
 /** Only the fields present in body change. */
 function update(id, body) {
-  const doc = { ...getDoc(id), ...body };
+  const before = getDoc(id);
+  const doc = { ...before, ...body };
   const title = typeof doc.title === 'string' && doc.title.trim();
   if (!title) throw new UserError('Le titre est obligatoire.');
-  const authors = names(doc.authors), tags = names(doc.tags), lists = names(doc.lists);
+  const authors = names(doc.authors), tags = names(doc.tags), lists = chooseLists(before.lists, names(doc.lists));
   db.prepare('UPDATE doc SET title = ?, authors = ?, tags = ?, lists = ?, mark = ?, page = ? WHERE id = ?')
     .run(title, JSON.stringify(authors), JSON.stringify(tags), JSON.stringify(lists), position(doc.mark, Number.isFinite), position(doc.page, Number.isSafeInteger), id);
   if ('title' in body || 'authors' in body) db.prepare('UPDATE fts SET title = ?, authors = ? WHERE rowid = ?').run(title, authors.join(', '), id);
   return getDoc(id);
+}
+
+/** Adds or removes lists and tags on many texts at once: all of them change, or none. */
+function bulk({ ids, addLists = [], removeLists = [], addTags = [], removeTags = [] }) {
+  if (!Array.isArray(ids) || !ids.every(Number.isSafeInteger)) throw new UserError('Sélection invalide.');
+  const edit = (current, add, drop) => [...current.filter(v => !names(drop).includes(v)), ...names(add)];
+  transaction(() => {
+    for (const id of ids) {
+      const doc = getDoc(id);
+      update(id, { lists: edit(doc.lists, addLists, removeLists), tags: edit(doc.tags, addTags, removeTags) });
+    }
+  });
+  return { changed: ids.length };
+}
+
+function listName(value) {
+  const name = typeof value === 'string' && value.trim();
+  if (!name) throw new UserError('Donnez un nom à la liste.');
+  return name;
 }
 
 async function readJson(req) {
@@ -163,6 +183,7 @@ async function readJson(req) {
 async function api(req, url) {
   const [, , resource, rawId] = url.pathname.split('/');
   const id = Number(rawId);
+  const list = resource === 'lists' && rawId ? decodeURIComponent(rawId) : null;
   switch (`${req.method} ${resource}${rawId ? '/:id' : ''}`) {
     case 'GET docs': return db.prepare(`SELECT ${META} FROM doc ORDER BY id DESC`).all().map(inflate);
     case 'GET docs/:id': return getDoc(id, `${META}, html`);
@@ -172,6 +193,11 @@ async function api(req, url) {
       remove(id);
       await rm(pdfPath(id), { force: true });
       return {};
+    case 'GET lists': return allLists();
+    case 'POST lists': createList(listName((await readJson(req)).name)); return allLists();
+    case 'PATCH lists/:id': changeList(list, listName((await readJson(req)).name)); return allLists();
+    case 'DELETE lists/:id': changeList(list); return allLists();
+    case 'POST bulk': return bulk(await readJson(req));
     case 'GET search': return search(url.searchParams.get('q') ?? '');
     case 'POST inspect': return inspect(await readJson(req));
     case 'POST import': return importUrl(await readJson(req));

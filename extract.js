@@ -61,14 +61,59 @@ const SITES = [
     linkRoot: doc => doc.body,
     skipLink: (a, u) => a.closest('p.title, p.footer') || /^\/(\w+\/)?(admin|glossary|css|img)\//i.test(u.pathname),
   },
+  {
+    test: (doc, url) => /(^|\.)infokiosques\.net$/.test(url.hostname),
+    title: doc => doc.querySelector('main h1') ?? doc.querySelector('main h3') ?? doc.querySelector('main .rubrique'),
+    authors: doc => texts(doc.querySelectorAll('.cadre-informations a[href*="?auteur"]')),
+    tags: doc => texts(doc.querySelectorAll('.cadre-informations a:not([href*="spip.php"]) strong')),
+    body: doc => doc.querySelector('.cadre-informations') || !doc.querySelector('main h3 a') ? doc.querySelectorAll('main .texte') : [],
+    // The booklet version has its pages shuffled for folding: only "page par page" can be read on screen.
+    pdf: doc => [...doc.querySelectorAll('.cadre-consulter a[href$=".pdf" i]')].sort((a, b) => /page par page/i.test(b.textContent) - /page par page/i.test(a.textContent))[0]?.href,
+    linkRoot: doc => doc.querySelector('main'),
+    skipLink: a => /^\s*·/.test(a.textContent) || Boolean(a.closest('.cadre-consulter') && !/\.pdf$/i.test(a.pathname)),
+    canonical: u => {
+      const id = u.search.match(/^\?article(\d+)$/)?.[1];
+      if (id) u.search = `?page=article&id_article=${id}`;
+    },
+    isText: u => /[?&]id_article=\d/.test(u.search),
+    isList: u => !/id_article=|page=(backend|recherche)/.test(u.search) && !u.pathname.startsWith('/IMG/'),
+  },
+  {
+    test: (doc, url) => /(^|\.)wikisource\.org$/.test(url.hostname),
+    title: doc => doc.querySelector('#firstHeading'),
+    authors: doc => texts(doc.querySelectorAll('.headertemplate-author a')),
+    tags: doc => texts(doc.querySelectorAll('#mw-normal-catlinks li a')).filter(t => !/^(Textes? |Bon pour export|Pages? )|^(Articles|Livres) de \d/.test(t)),
+    body: doc => {
+      doc.querySelectorAll('.ws-noexport, .mw-editsection, .pagenum, .ws-pagenum').forEach(n => n.remove());
+      if (doc.querySelector('.mw-category')) return [];
+      const pages = doc.querySelectorAll('.prp-pages-output');
+      return pages.length ? pages : doc.querySelectorAll('.mw-parser-output');
+    },
+    linkRoot: doc => doc.querySelector('#mw-content-text'),
+    isText: u => /^\/wiki\/[^:]+$/.test(decodeURIComponentSafe(u.pathname)),
+    isList: u => /^\/wiki\/(Catégorie|Category|Auteur|Author|Portail|Portal):/.test(decodeURIComponentSafe(u.pathname)) || u.searchParams.has('pagefrom'),
+  },
 ];
+
+function genericTitle(doc) {
+  const og = name => clean(doc.querySelector(`meta[property="og:${name}"]`)?.content);
+  const title = og('title') || clean(doc.title);
+  const site = og('site_name');
+  if (site && title.startsWith(`${site} : `)) return title.slice(site.length + 3);
+  // "Text - Site", "Text | Site", "Text - [Site]"
+  return (site && title.endsWith(site) ? title.slice(0, -site.length).replace(/\s*[-–—|:•]\s*$/, '') : title)
+    .replace(/\s+(\||- (?=\[))[^|]*$/, '') || title;
+}
 
 const GENERIC = {
   authors: doc => {
     const a = clean(doc.querySelector('meta[name="author" i]')?.content);
-    return a && !/@|https?:/.test(a) ? [a] : [];
+    return a && !/@|https?:/.test(a) ? [a] : texts(doc.querySelectorAll('a[rel~="author"], .field-name-field-auteurs a'));
   },
-  tags: () => [],
+  tags: doc => {
+    const tags = texts(doc.querySelectorAll('a[rel~="tag"]'));
+    return tags.length <= 15 ? tags : []; // more means an index page listing the tags of many texts
+  },
   body: doc => {
     const article = new Readability(doc).parse();
     if (!article?.content) return [];
@@ -77,6 +122,9 @@ const GENERIC = {
     return [div];
   },
   linkRoot: doc => doc.querySelector('main') ?? doc.body,
+  // Author, tag, date and page-number addresses used by WordPress and similar sites.
+  isText: u => !/^\/(author|category|categories|tags?|page|languages)\/|^\/\d{4}(\/\d{2}){0,2}\/?$/.test(u.pathname),
+  isList: () => true,
 };
 
 function collectLinks(doc, url, site) {
@@ -84,9 +132,12 @@ function collectLinks(doc, url, site) {
   for (const a of site.linkRoot(doc)?.querySelectorAll('a[href], area[href]') ?? []) {
     for (const n of a.querySelectorAll('.badge')) n.textContent = `(${clean(n.textContent)})`;
     const title = clean((a.querySelector('h2') ?? a).textContent) || clean(a.getAttribute('alt')) || clean(a.querySelector('img')?.alt);
-    const href = noHash(a.href);
-    if (!title || !/^https?:/.test(href) || href === noHash(url.href) || found.has(href)) continue;
-    const u = new URL(href);
+    const u = URL.parse(a.href);
+    if (!title || !/^https?:$/.test(u?.protocol) || u.searchParams.has('share')) continue;
+    u.hash = '';
+    site.canonical?.(u);
+    const href = u.href;
+    if (href === noHash(url.href) || found.has(href)) continue;
     const pdf = /\.pdf$/i.test(u.pathname);
     if (/\.(jpe?g|png|gif|epub|mobi|prc|docx?|zip|mp3|muse|tex)$/i.test(u.pathname)) continue;
     if (u.hostname !== url.hostname && !pdf) continue;
@@ -117,7 +168,7 @@ export function parsePage(buffer, contentType, pageUrl, prefix = 'd-') {
   const url = new URL(pageUrl);
   const site = SITES.find(s => s.test(doc, url)) ?? GENERIC;
   const page = {
-    title: clean(site.title?.(doc)?.textContent) || clean(doc.title).replace(/\s*\|[^|]*$/, '') || pageUrl,
+    title: clean(site.title?.(doc)?.textContent) || genericTitle(doc) || pageUrl,
     authors: site.authors(doc, url),
     tags: site.tags(doc),
     lang: doc.documentElement.lang || (url.pathname.startsWith('/francais/') ? 'fr' : ''),

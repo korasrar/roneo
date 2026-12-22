@@ -75,3 +75,29 @@ test('1.0 library: lists, extra tags and bookmark, without touching other fields
   assert.equal((await patch({ mark: 'x' }))[0], 400);
   assert.equal((await patch({ page: 1.5 }))[0], 400);
 });
+
+test('lists: exclusive pair, empty lists stay, rename, merge, delete, bulk', async () => {
+  const call = async (path, method = 'GET', body) => (await fetch(`${base}/api/${path}`, { method, body: body && JSON.stringify(body) })).json();
+  const other = await save({ source: 's', title: 'B', authors: [], tags: [], html: '', text: 'x' });
+  const listsOf = async id => (await call(`docs/${id}`)).lists;
+  const set = lists => call('docs/100', 'PATCH', { lists });
+
+  await set(['À lire', 'Groupe']);
+  assert.deepEqual((await set(['À lire', 'Groupe', 'Lu'])).lists, ['Groupe', 'Lu']);
+  await set([]);
+  assert.deepEqual(await call('lists'), ['À lire', 'Lu', 'Groupe']);
+
+  await call(`lists/${encodeURIComponent('Lu')}`, 'PATCH', { name: 'Fini / 2026' });
+  await call('bulk', 'POST', { ids: [100, other.id], addLists: ['À lire'], addTags: ['lot'] });
+  assert.deepEqual(await listsOf(other.id), ['À lire']);
+  await call('bulk', 'POST', { ids: [100, other.id], addLists: ['Fini / 2026'] });
+  assert.deepEqual([await listsOf(100), await listsOf(other.id)], [['Fini / 2026'], ['Fini / 2026']]);
+
+  await call(`lists/${encodeURIComponent('Fini / 2026')}`, 'PATCH', { name: 'Groupe' });
+  assert.deepEqual([await listsOf(100), await call('lists')], [['Groupe'], ['À lire', 'Groupe']]);
+  await call('lists/Groupe', 'DELETE');
+  assert.deepEqual([await listsOf(100), await call('lists')], [[], ['À lire']]);
+
+  assert.ok((await call('bulk', 'POST', { ids: [100, 9999], addTags: ['annulé'] })).error);
+  assert.ok(!(await call('docs/100')).tags.includes('annulé'));
+});
