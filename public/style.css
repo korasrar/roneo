@@ -1,13 +1,13 @@
 /* Violet spirit-duplicator ink on coloured pamphlet stock. */
 :root {
-  --ink: #43299b; --text: #211a3a; --muted: #625b7c; --paper: #fdfdff; --edge: #d3cee6; --field: #fff;
+  --ink: #43299b; --text: #211a3a; --muted: #625b7c; --paper: #fdfdff; --edge: #d3cee6; --field: #fff; --mark: #ffe27a; --found: #f9b4c6;
   --ui: 'Bricolage Grotesque Variable', sans-serif;
   --font: 'Literata Variable', serif; --size: 19px; --leading: 1.6; --width: 66ch; --tracking: 0em; --align: start;
   color-scheme: light; accent-color: var(--ink);
 }
-[data-theme=yellow] { --paper: #fbf3c4; --edge: #ddd093; --muted: #5f5768; --field: #fffbe3; }
+[data-theme=yellow] { --paper: #fbf3c4; --edge: #ddd093; --muted: #5f5768; --field: #fffbe3; --mark: #f5c542; }
 [data-theme=green] { --paper: #e2f0e2; --edge: #b5d0b8; --muted: #55566c; --field: #f4fbf4; }
-[data-theme=night] { --ink: #b9a6ff; --text: #dcd7ee; --muted: #a29bbd; --paper: #1b1630; --edge: #40385f; --field: #272042; color-scheme: dark; }
+[data-theme=night] { --ink: #b9a6ff; --text: #dcd7ee; --muted: #a29bbd; --paper: #1b1630; --edge: #40385f; --field: #272042; --mark: #6a4f00; --found: #7a2748; color-scheme: dark; }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -15,8 +15,9 @@ body { margin: 0; background: var(--paper); color: var(--text); font: 16px/1.45 
 h1, h2, h3 { line-height: 1.1; text-wrap: balance; }
 a[href] { color: var(--ink); }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 40px; padding: 6px 12px; background: var(--field); border: 1px solid var(--muted); border-radius: 4px; }
+textarea { width: 100%; padding: 8px 12px; background: var(--field); border: 1px solid var(--muted); border-radius: 4px; resize: vertical; }
 input { max-width: 100%; min-width: 0; }
 button { cursor: pointer; color: var(--ink); border-color: var(--ink); }
 button:hover { background: var(--edge); }
@@ -53,8 +54,15 @@ main { padding: 24px clamp(16px, 3vw, 40px) 80px; }
 .cover .by { margin-top: 8px; overflow: hidden; }
 .cover small { margin-top: auto; padding-top: 8px; font-size: 13px; }
 .stock-1 { --stock: #f5aebd; } .stock-2 { --stock: #a5d8b1; } .stock-3 { --stock: #a9cdf0; } .stock-4 { --stock: #f7b27c; } .stock-5 { --stock: #d9c9f5; }
+.results { list-style: none; margin: 0 0 24px; padding: 0; max-width: 80ch; }
+.results li { padding: 16px 0; border-top: 1px solid var(--edge); }
+.results a { display: block; font-size: 20px; line-height: 1.2; margin-bottom: 4px; overflow-wrap: anywhere; }
+.results p { margin: 8px 0 0; overflow-wrap: anywhere; }
+mark { background: var(--found); color: inherit; }
+::highlight(notes) { background-color: var(--mark); }
+::highlight(found) { background-color: var(--found); }
 .empty { max-width: 46ch; }
-.empty h1, .add h1 { font-size: 44px; font-weight: 800; font-stretch: 75%; margin: 0 0 14px; }
+.empty h1, .add h1, .notes h1 { font-size: 44px; font-weight: 800; font-stretch: 75%; margin: 0 0 14px; }
 
 .filters fieldset > button { margin-top: 8px; }
 .selection { display: grid; gap: 10px; padding: 14px; margin-bottom: 20px; background: var(--field); border: 1px solid var(--edge); }
@@ -105,13 +113,25 @@ label:has(> input:not([type=checkbox], [type=radio])), label:has(> select) { dis
 .tag { min-height: 32px; padding: 2px 10px; background: var(--edge); border-color: transparent; color: var(--text); }
 .tag:hover { border-color: var(--ink); }
 .text .marked { box-shadow: -10px 0 0 var(--paper), -14px 0 0 var(--ink); }
-.bookmark { position: sticky; bottom: 12px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; width: fit-content; margin: 24px auto 0; padding: 8px; background: var(--field); border: 1px solid var(--edge); }
+.dock { position: sticky; bottom: 12px; }
+.dock:has(.passage:not([hidden])) .bookmark:not(.passage) { display: none; }
+.dock .bookmark + .bookmark { margin-top: 8px; }
+.bookmark { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; width: fit-content; margin: 24px auto 0; padding: 8px; background: var(--field); border: 1px solid var(--edge); }
 .page-mark { margin-bottom: 12px; }
 .page-mark label:has(> input) { display: flex; align-items: center; gap: 10px; }
 .page-mark input { width: 90px; }
 .toc { margin-top: 18px; }
 .toc ol { max-height: 50vh; overflow-y: auto; padding-left: 0; list-style: none; }
 .toc .sub { padding-left: 20px; }
+.note-body { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.toc li:has(> button) { padding: 8px 0; border-top: 1px solid var(--edge); }
+.toc li > button { display: block; margin-top: 6px; }
+.notes { max-width: 80ch; }
+.notes h2 { margin: 36px 0 4px; }
+.notes section > p { margin: 0; }
+.notes article { padding: 16px 0; border-bottom: 1px solid var(--edge); }
+.notes blockquote, #note blockquote { margin: 0; padding-left: 14px; border-left: 4px solid var(--mark); overflow-wrap: anywhere; }
+#note blockquote { max-height: 30vh; overflow-y: auto; }
 .text { letter-spacing: var(--tracking); text-align: var(--align); hyphens: auto; overflow-wrap: break-word; }
 .text p { margin: 0 0 1em; }
 .text h1, .text h2, .text h3, .text h4 { margin: 1.8em 0 .7em; text-align: start; hyphens: manual; }
@@ -143,4 +163,4 @@ dialog::backdrop { background: #211a3a88; }
   .covers { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .cover strong { font-size: 19px; }
 }
-@media print { .bar, .reader .actions, .toc, .shelving, .bookmark { display: none; } }
+@media print { .bar, .reader .actions, .toc, .shelving, .dock { display: none; } }

@@ -37,6 +37,15 @@ if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'list'").get()) {
   `);
 }
 
+// Added in 1.5. start and end count characters in the text, whose HTML never changes once saved.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS note (
+    id INTEGER PRIMARY KEY, doc INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+    quote TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', added TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS note_doc ON note (doc, start);
+`);
+
 export function transaction(fn) {
   db.exec('BEGIN');
   try {
@@ -84,6 +93,7 @@ export async function save({ url = null, source, title, authors, tags, lang = ''
 }
 
 export function remove(id) {
+  db.prepare('DELETE FROM note WHERE doc = ?').run(id);
   db.prepare('DELETE FROM fts WHERE rowid = ?').run(id);
   db.prepare('DELETE FROM doc WHERE id = ?').run(id);
 }

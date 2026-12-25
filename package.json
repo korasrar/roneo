@@ -1,6 +1,6 @@
 {
   "name": "roneo",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "description": "Bibliothèque personnelle : réunir, trier et lire des textes en ligne et des PDF",

@@ -21,6 +21,7 @@
   <a class="brand" href="#/">Ronéo</a>
   <nav aria-label="Navigation principale">
     <a href="#/">Bibliothèque</a>
+    <a href="#/notes">Notes</a>
     <a href="#/ajouter">Ajouter</a>
   </nav>
   <button type="button" popovertarget="settings">Mise en forme</button>
@@ -67,6 +68,14 @@
     <label>Tags, séparés par des virgules <input name="tags"></label>
     <datalist id="all-authors"></datalist>
     <div class="actions"><button value="save" class="primary">Enregistrer</button><button value="cancel" formnovalidate>Annuler</button></div>
+  </form>
+</dialog>
+<dialog id="note" aria-labelledby="note-title">
+  <form method="dialog">
+    <h2 id="note-title">Note</h2>
+    <blockquote></blockquote>
+    <label>Votre note <textarea name="body" rows="6"></textarea></label>
+    <div class="actions"><button value="save" class="primary">Enregistrer</button><button value="cancel">Annuler</button><button type="button" name="cite">Copier la citation</button><button value="delete">Supprimer</button></div>
   </form>
 </dialog>
 <dialog id="lists" aria-labelledby="lists-title">

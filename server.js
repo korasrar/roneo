@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { searchCatalog } from './catalog.js';
+import { makeEpub } from './epub.js';
 import { decodeURIComponentSafe, escapeHtml, parsePage, parsePdf } from './extract.js';
 import { allLists, changeList, chooseLists, createList, db, findByUrl, getDoc, inflate, META, pdfPath, remove, save, transaction, UserError } from './store.js';
 
@@ -130,9 +131,53 @@ async function upload(req, params) {
   return save({ source: LOCAL, ...pdf, title: pdf.title || fileTitle(params.get('name') ?? ''), tags: [] }, buffer);
 }
 
+const ftsQuery = q => (q.match(/[\p{L}\p{N}]+/gu) ?? []).map(t => `"${t}"*`).join(' ');
+
 function search(q) {
-  const query = (q.match(/[\p{L}\p{N}]+/gu) ?? []).map(t => `"${t}"*`).join(' ');
+  const query = ftsQuery(q);
   return query ? db.prepare('SELECT rowid AS id FROM fts WHERE fts MATCH ? ORDER BY rank').all(query).map(r => r.id) : [];
+}
+
+/** Best passage of each text, found words between \x01 and \x02. Texts found by title or author only are left out. */
+function excerpts(q, ids) {
+  const query = ftsQuery(q);
+  if (!query) return [];
+  return db.prepare(`SELECT rowid AS id, snippet(fts, 2, char(1), char(2), '…', 40) AS text FROM fts
+    WHERE fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))`).all(query, JSON.stringify(ids)).filter(e => e.text.includes('\x01'));
+}
+
+const NOTE = 'SELECT note.*, doc.title, doc.authors, doc.source, doc.url FROM note JOIN doc ON doc.id = note.doc';
+const inflateNote = row => ({ ...row, authors: JSON.parse(row.authors) });
+const allNotes = doc => (doc
+  ? db.prepare(`${NOTE} WHERE note.doc = ? ORDER BY note.start, note.id`).all(doc)
+  : db.prepare(`${NOTE} ORDER BY note.doc DESC, note.start, note.id`).all()).map(inflateNote);
+function getNote(id) {
+  const row = db.prepare(`${NOTE} WHERE note.id = ?`).get(id);
+  if (!row) throw new UserError('Cette note n’existe plus.', 404);
+  return inflateNote(row);
+}
+function noteBody(value) {
+  if (typeof value !== 'string') throw new UserError('Note invalide.');
+  return value.trim();
+}
+
+function createNote({ doc, start, end, quote, body = '' }) {
+  if (![doc, start, end].every(Number.isSafeInteger) || start < 0 || end <= start || typeof quote !== 'string' || !quote.trim()) throw new UserError('Passage invalide.');
+  getDoc(doc);
+  const { lastInsertRowid } = db.prepare('INSERT INTO note (doc, start, end, quote, body) VALUES (?,?,?,?,?)').run(doc, start, end, quote.trim(), noteBody(body));
+  return getNote(lastInsertRowid);
+}
+
+function epub(params) {
+  const list = params.get('list');
+  if (list === null) {
+    const doc = getDoc(Number(params.get('doc')), `${META}, html`);
+    if (!doc.words) throw new UserError('Ce PDF ne contient que des pages scannées : il n’y a pas de texte à exporter.');
+    return makeEpub({ id: doc.url ?? `urn:roneo:texte:${doc.id}`, title: doc.title, docs: [doc] });
+  }
+  const docs = db.prepare(`SELECT ${META}, html FROM doc WHERE EXISTS (SELECT 1 FROM json_each(doc.lists) WHERE value = ?) ORDER BY id`).all(list).map(inflate);
+  if (!docs.length) throw new UserError(`La liste « ${list} » est vide.`);
+  return makeEpub({ id: `urn:roneo:liste:${encodeURIComponent(list)}`, title: list, docs });
 }
 
 function position(value, valid) {
@@ -201,6 +246,17 @@ async function api(req, url) {
     case 'DELETE lists/:id': changeList(list); return allLists();
     case 'POST bulk': return bulk(await readJson(req));
     case 'GET search': return search(url.searchParams.get('q') ?? '');
+    case 'GET excerpts': return excerpts(url.searchParams.get('q') ?? '', (url.searchParams.get('ids') ?? '').split(',').map(Number));
+    case 'GET notes': return allNotes(Number(url.searchParams.get('doc')));
+    case 'POST notes': return createNote(await readJson(req));
+    case 'PATCH notes/:id': {
+      const { body } = await readJson(req);
+      getNote(id);
+      db.prepare('UPDATE note SET body = ? WHERE id = ?').run(noteBody(body), id);
+      return getNote(id);
+    }
+    case 'DELETE notes/:id': db.prepare('DELETE FROM note WHERE id = ?').run(id); return {};
+    case 'GET epub': return epub(url.searchParams);
     case 'GET catalog': {
       const kind = url.searchParams.get('kind');
       if (!['author', 'theme'].includes(kind)) throw new UserError('Recherche invalide.');
@@ -244,8 +300,9 @@ export const server = http.createServer(async (req, res) => {
     if (!/^(localhost|127\.0\.0\.1):\d+$/.test(host ?? '') || (origin && origin !== `http://${host}`)) throw new UserError('Accès refusé.', 403);
     const url = new URL(req.url, `http://${host}`);
     if (!url.pathname.startsWith('/api/')) return sendStatic(res, decodeURIComponentSafe(url.pathname));
-    const body = JSON.stringify(await api(req, url));
-    res.writeHead(200, { 'Content-Type': 'application/json' }).end(body);
+    const result = await api(req, url);
+    if (Buffer.isBuffer(result)) return res.writeHead(200, { 'Content-Type': 'application/epub+zip' }).end(result);
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
   } catch (e) {
     if (!(e instanceof UserError)) console.error(e);
     if (res.headersSent) return res.destroy();

@@ -22,6 +22,14 @@ async function api(path, { json, ...options } = {}) {
   return data;
 }
 
+async function saveEpub(query, title) {
+  const res = await fetch(`/api/epub?${new URLSearchParams(query)}`);
+  if (!res.ok) throw new Error((await res.json()).error);
+  const href = URL.createObjectURL(await res.blob());
+  h('a', { href, download: `${title.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 120).trim()}.epub` }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+}
+
 let statusTimer;
 function say(message, keep = false) {
   clearTimeout(statusTimer);
@@ -102,7 +110,8 @@ async function library() {
     for (const v of view[key]) if (!existing.has(v)) view[key].delete(v);
   }
   const stocks = [...new Set(docs.toReversed().map(d => d.source))];
-  const covers = h('ul', { className: 'covers' });
+  const covers = h('ul');
+  const excerpts = new Map(); // text id to its best passage for the current search, null if only the title or author matches
   const facets = h('div');
   const total = h('p', { className: 'muted', role: 'status' });
   const more = h('button', { type: 'button', onclick: () => { shown += PAGE; draw(); } }, 'Afficher plus de textes');
@@ -115,9 +124,35 @@ async function library() {
     h('strong', { lang: d.lang }, d.title), h('span', { className: 'by' }, d.authors.join(', ')),
     h('small', {}, d.source, h('br'), duration(d.words), (d.mark != null || d.page) && [h('br'), 'Marque-page posé'])));
 
+  const result = d => h('li', {},
+    h('a', { href: `#/lire/${d.id}?q=${encodeURIComponent(view.q)}` }, h('strong', { lang: d.lang }, d.title)),
+    h('span', { className: 'muted' }, [d.authors.join(', '), d.source, duration(d.words)].filter(Boolean).join('. ')),
+    excerpts.get(d.id) && h('p', { lang: d.lang }, excerpts.get(d.id).split('\x01').flatMap((part, i) => {
+      if (!i) return part;
+      const [word, after] = part.split('\x02');
+      return [h('mark', {}, word), after];
+    })));
+
+  /** Passages are only computed for the texts on screen. */
+  const loadExcerpts = attempt(async () => {
+    const q = view.q, ids = found.slice(0, shown).map(d => d.id).filter(id => !excerpts.has(id));
+    if (!hits || picked || !ids.length) return;
+    const loaded = new Map((await api(`excerpts?q=${encodeURIComponent(q)}&ids=${ids}`)).map(e => [e.id, e.text]));
+    if (q !== view.q) return;
+    for (const id of ids) excerpts.set(id, loaded.get(id) ?? null);
+    drawTexts();
+  });
+
+  function drawTexts() {
+    const asResults = hits && !picked;
+    covers.className = asResults ? 'results' : 'covers';
+    covers.replaceChildren(...found.slice(0, shown).map(asResults ? result : cover));
+  }
+
   function draw() {
     found = docs.filter(d => (!hits || hits.has(d.id)) && FACETS.every(f => matches(d, f))).sort(SORTS[view.sort][1]);
-    covers.replaceChildren(...found.slice(0, shown).map(cover));
+    drawTexts();
+    loadExcerpts();
     more.hidden = found.length <= shown;
     total.textContent = found.length ? count(found.length, 'texte') : 'Aucun texte ne correspond. Retirez un filtre ou changez la recherche.';
     const scroll = Object.fromEntries([...facets.querySelectorAll('.options')].map(o => [o.dataset.key, o.scrollTop]));
@@ -190,6 +225,7 @@ async function library() {
     const result = view.q.trim() ? new Set(await api(`search?q=${encodeURIComponent(view.q)}`)) : null;
     if (mine !== request) return;
     hits = result; shown = PAGE;
+    excerpts.clear();
     draw();
   });
   const input = h('input', { type: 'search', value: view.q, placeholder: 'Chercher dans les titres et les textes', oninput: () => { view.q = input.value; clearTimeout(timer); timer = setTimeout(runSearch, 200); } });
@@ -228,7 +264,13 @@ function manageLists(onChange) {
         run(path(name), { method: 'PATCH', json: { name: next } }, `« ${name} » devient « ${next} »`);
       } }, field, h('button', {}, 'Renommer'), h('button', { type: 'button', onclick: () => {
         if (confirm(`Supprimer la liste « ${name} » ? Ses textes restent dans la bibliothèque.`)) run(path(name), { method: 'DELETE' }, `« ${name} » supprimée`);
-      } }, 'Supprimer')));
+      } }, 'Supprimer'), h('button', { type: 'button', onclick: async () => {
+        status.textContent = 'Préparation du livre…';
+        try {
+          await saveEpub({ list: name }, name);
+          status.textContent = `« ${name} » exportée en EPUB`;
+        } catch (e) { status.textContent = e.message; }
+      } }, 'EPUB')));
     }));
   }
   create.onsubmit = e => {
@@ -586,11 +628,186 @@ function bookmarking(doc, text) {
   return { bar, go, store };
 }
 
+/** Converts between positions in the text (characters) and what is on screen. */
+function textMap(root) {
+  const nodes = [], starts = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let content = '';
+  while (walker.nextNode()) { nodes.push(walker.currentNode); starts.push(content.length); content += walker.currentNode.data; }
+  // Last node starting before the position; "after" picks the next node when the position falls between two.
+  const locate = (position, after) => {
+    let low = 0, high = nodes.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (after ? starts[middle] <= position : starts[middle] < position) low = middle; else high = middle - 1;
+    }
+    return [nodes[low], Math.min(position - starts[low], nodes[low].length)];
+  };
+  const offset = (node, inside) => {
+    const range = document.createRange();
+    range.setStart(root, 0);
+    range.setEnd(node, inside);
+    return range.toString().length;
+  };
+  return {
+    content,
+    range(start, end) {
+      const range = document.createRange();
+      range.setStart(...locate(start, true));
+      range.setEnd(...locate(end, false));
+      return range;
+    },
+    /** The selected passage without surrounding spaces, or null outside of the text. */
+    selected() {
+      const selection = getSelection();
+      if (!selection.rangeCount || selection.isCollapsed) return null;
+      const range = selection.getRangeAt(0);
+      if (!range.intersectsNode(root)) return null;
+      const inside = [range.startContainer, range.endContainer].map(n => root.contains(n));
+      let start = inside[0] ? offset(range.startContainer, range.startOffset) : 0;
+      let end = inside[1] ? offset(range.endContainer, range.endOffset) : content.length;
+      while (start < end && /\s/.test(content[start])) start++;
+      while (end > start && /\s/.test(content[end - 1])) end--;
+      if (start === end) return null;
+      // The browser's version puts spaces between paragraphs.
+      return { start, end, quote: (inside[0] && inside[1] ? selection.toString() : content.slice(start, end)).replace(/\s+/g, ' ').trim() };
+    },
+  };
+}
+
+function paint(name, ranges) {
+  if (ranges.length) CSS.highlights?.set(name, new Highlight(...ranges));
+  else CSS.highlights?.delete(name);
+}
+const show = range => scrollTo({ top: scrollY + range.getBoundingClientRect().top - innerHeight / 3 });
+
+const citation = ({ quote, authors, title, source, url }) => `« ${quote} » (${[authors.join(', '), title, url ? source : '', url].filter(Boolean).join(', ')})`;
+const cite = attempt(async note => {
+  await navigator.clipboard.writeText(citation(note));
+  say('Citation copiée');
+});
+
+/** Resolves to 'save', 'delete' or 'cancel', and the text typed. */
+function askNote(note) {
+  const dialog = $('#note');
+  const { body, cite: citeButton } = $('form', dialog).elements;
+  $('h2', dialog).textContent = note.id ? 'Note' : 'Nouvelle note';
+  $('blockquote', dialog).textContent = note.quote;
+  $('[value=delete]', dialog).hidden = !note.id;
+  body.value = note.body ?? '';
+  citeButton.onclick = () => cite(note);
+  dialog.returnValue = '';
+  dialog.showModal();
+  body.focus();
+  return new Promise(resolve => { dialog.onclose = () => resolve([dialog.returnValue || 'cancel', body.value]); });
+}
+
+/** Opens a saved note; changed() runs after an edit or a deletion. */
+const openNote = (note, changed) => attempt(async () => {
+  const [choice, body] = await askNote(note);
+  if (choice === 'cancel') return;
+  if (choice === 'delete') await api(`notes/${note.id}`, { method: 'DELETE' });
+  else await api(`notes/${note.id}`, { method: 'PATCH', json: { body } });
+  await changed();
+  say(choice === 'delete' ? 'Note supprimée' : 'Note enregistrée');
+})();
+
+/** Highlights, notes and quotations of one text. */
+function annotating(doc, text, map, notes) {
+  const panel = h('details', { className: 'toc' });
+  const bar = h('div', { className: 'bookmark passage', hidden: true });
+  bar.onpointerdown = e => e.preventDefault(); // keeps the selection
+  let passage = null;
+  const reload = async () => { notes = await api(`notes?doc=${doc.id}`); draw(); };
+  const add = body => api('notes', { method: 'POST', json: { doc: doc.id, ...passage, body } });
+  const done = async message => { getSelection().removeAllRanges(); await reload(); say(message); };
+  bar.append(
+    h('button', { type: 'button', className: 'primary', onclick: attempt(async () => { await add(''); await done('Passage surligné'); }) }, 'Surligner'),
+    h('button', { type: 'button', onclick: attempt(async () => {
+      const chosen = passage; // the dialog may clear the selection
+      const [choice, body] = await askNote({ ...doc, id: null, ...chosen });
+      if (choice !== 'save') return;
+      passage = chosen;
+      await add(body);
+      await done('Note enregistrée');
+    }) }, 'Annoter'),
+    h('button', { type: 'button', onclick: () => cite({ ...doc, ...passage }) }, 'Citer'));
+  const goTo = note => show(map.range(note.start, note.end));
+  function draw() {
+    paint('notes', notes.map(n => map.range(n.start, n.end)));
+    panel.hidden = !notes.length;
+    panel.replaceChildren(h('summary', {}, `Notes (${notes.length})`), h('ol', {}, notes.map(n => h('li', {},
+      h('a', { href: location.hash, onclick: e => { e.preventDefault(); goTo(n); } }, n.quote.length > 160 ? `${n.quote.slice(0, 160)}…` : n.quote),
+      n.body && h('p', { className: 'note-body' }, n.body),
+      h('button', { type: 'button', className: 'tag', onclick: () => openNote(n, reload) }, 'Ouvrir')))));
+  }
+  text.addEventListener('click', e => {
+    if (e.target.closest('a') || !getSelection().isCollapsed) return;
+    const note = notes.findLast(n => [...map.range(n.start, n.end).getClientRects()].some(r => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom));
+    if (note) openNote(note, reload);
+  });
+  draw();
+  return { bar, panel, goTo, find: id => notes.find(n => n.id === id), count: () => notes.length,
+    select() { passage = text.hidden ? null : map.selected(); bar.hidden = !passage; } };
+}
+
+const WORD = /[\p{L}\p{N}\p{M}]+/gu;
+const NEAR = 300; // characters: words of a search this close make one passage
+
+/** Marks the searched words and steps through the passages holding the most of them. */
+function finding(q, map, excerpt) {
+  const wanted = [...new Set((plain(q).match(WORD) ?? []))];
+  const found = [];
+  for (const m of map.content.matchAll(WORD)) {
+    const word = plain(m[0]);
+    const which = wanted.filter(w => word.startsWith(w));
+    if (which.length) found.push({ start: m.index, end: m.index + m[0].length, which });
+  }
+  const bar = h('div', { className: 'bookmark' });
+  const close = h('button', { type: 'button', onclick: () => { paint('found', []); bar.remove(); } }, 'Fermer la recherche');
+  if (!found.length) {
+    bar.append(`« ${q} » n’est pas dans le texte lui-même.`, close);
+    return { bar, go() {} };
+  }
+  paint('found', found.map(f => map.range(f.start, f.end)));
+  const groups = [];
+  for (let i = 0; i < found.length;) {
+    const first = i, words = new Set();
+    while (i < found.length && found[i].start - found[first].start < NEAR) for (const w of found[i++].which) words.add(w);
+    groups.push({ start: found[first].start, end: found[i - 1].end, words: words.size });
+  }
+  const best = Math.max(...groups.map(g => g.words));
+  const passages = groups.filter(g => g.words === best);
+  let current = nearest();
+  /** Starts at the passage shown in the results. Only letters are compared: the stored text has other spaces and hyphens. */
+  function nearest() {
+    if (!excerpt) return 0;
+    const letters = s => s.replace(/[^\p{L}\p{N}]/gu, '');
+    const at = letters(map.content).indexOf(letters(excerpt));
+    if (at < 0) return 0;
+    let left = at + letters(excerpt.split('\x01')[0]).length, position = 0;
+    for (const m of map.content.matchAll(/[\p{L}\p{N}]/gu)) if ((left -= m[0].length) < 0) { position = m.index; break; }
+    return passages.reduce((a, p, i) => Math.abs(p.start - position) < Math.abs(passages[a].start - position) ? i : a, 0);
+  }
+  const position = h('span', { role: 'status' });
+  const go = () => {
+    position.textContent = `Passage ${current + 1} sur ${passages.length}`;
+    show(map.range(passages[current].start, passages[current].end));
+  };
+  const step = by => () => { current = (current + by + passages.length) % passages.length; go(); };
+  bar.append(h('button', { type: 'button', onclick: step(-1) }, 'Précédent'), position, h('button', { type: 'button', onclick: step(1) }, 'Suivant'), close);
+  return { bar, go };
+}
+
+let onSelection;
+document.addEventListener('selectionchange', () => onSelection?.());
+
 let savePosition;
 addEventListener('scroll', () => savePosition?.(), { passive: true });
 
-async function read(id, isCurrent) {
-  const doc = await api(`docs/${id}`);
+async function read(id, isCurrent, params) {
+  const q = params.get('q')?.trim();
+  const [doc, notes, [excerpt]] = await Promise.all([api(`docs/${id}`), api(`notes?doc=${id}`), q ? api(`excerpts?q=${encodeURIComponent(q)}&ids=${id}`) : []]);
   if (!isCurrent()) return;
   document.title = `${doc.title} | Ronéo`;
   const text = h('div', { className: 'text', lang: doc.lang });
@@ -608,6 +825,10 @@ async function read(id, isCurrent) {
   const shelves = await shelving(doc);
   if (!isCurrent()) return;
   const { bar, go, store } = bookmarking(doc, text);
+  const map = textMap(text);
+  const passages = annotating(doc, text, map, notes);
+  const search = q && finding(q, map, excerpt?.text);
+  const dock = h('div', { className: 'dock' }, search && search.bar, passages.bar, bar);
   // The browser's PDF viewer does not reveal its current page, so the reader types it.
   const pageField = h('input', { type: 'number', min: 1, step: 1, value: doc.page ?? '' });
   const pages = doc.pdf ? h('div', { hidden: true },
@@ -622,12 +843,13 @@ async function read(id, isCurrent) {
     pages.hidden = !pages.hidden;
     const frame = $('iframe', pages); // loaded once visible: a hidden viewer ignores #page
     if (!frame.src) frame.src = `/pdf/${doc.id}${doc.page ? `#page=${doc.page}` : ''}`;
-    text.hidden = bar.hidden = !pages.hidden;
+    text.hidden = dock.hidden = !pages.hidden;
     toggle.textContent = pages.hidden ? 'Voir les pages d’origine' : 'Voir le texte';
     if (pages.hidden) track();
   } }, 'Voir les pages d’origine');
   const remove = h('button', { type: 'button', onclick: attempt(async () => {
-    if (!confirm(`Supprimer « ${doc.title} » de la bibliothèque ?`)) return;
+    const n = passages.count();
+    if (!confirm(`Supprimer « ${doc.title} » de la bibliothèque${n ? `, avec ${count(n, 'note')}` : ''} ?`)) return;
     await api(`docs/${id}`, { method: 'DELETE' });
     localStorage.removeItem(`position:${id}`);
     say('Texte supprimé');
@@ -637,9 +859,11 @@ async function read(id, isCurrent) {
     h('h1', { lang: doc.lang }, doc.title),
     h('p', {}, doc.authors.join(', ')),
     h('p', { className: 'muted' }, [doc.source, duration(doc.words)].filter(Boolean).join('. ')),
-    h('div', { className: 'actions' }, toggle, h('button', { type: 'button', onclick: () => edit(doc) }, 'Modifier la fiche'), remove,
-      doc.url && h('a', { href: doc.url, target: '_blank', rel: 'noopener' }, 'Page d’origine')), shelves, toc), text);
-  app.replaceChildren(article, ...(pages ? [pages] : []), bar);
+    h('div', { className: 'actions' }, toggle, h('button', { type: 'button', onclick: () => edit(doc) }, 'Modifier la fiche'),
+      doc.words > 0 && h('button', { type: 'button', onclick: attempt(() => saveEpub({ doc: id }, doc.title)) }, 'Exporter en EPUB'), remove,
+      doc.url && h('a', { href: doc.url, target: '_blank', rel: 'noopener' }, 'Page d’origine')), shelves, toc, passages.panel), text);
+  app.replaceChildren(article, ...(pages ? [pages] : []), dock);
+  onSelection = passages.select;
 
   // Position is stored relative to the text height, so it survives a change of font or size.
   const key = `position:${id}`;
@@ -653,7 +877,10 @@ async function read(id, isCurrent) {
   await document.fonts.ready;
   if (!isCurrent()) return;
   const saved = Number(localStorage[key]);
-  if (saved > 0) scrollTo(0, text.offsetTop + saved * text.offsetHeight);
+  const note = passages.find(Number(params.get('note')));
+  if (note) passages.goTo(note);
+  else if (search) search.go();
+  else if (saved > 0) scrollTo(0, text.offsetTop + saved * text.offsetHeight);
   else if (doc.mark != null) go();
   track();
   if (pages && !doc.words) toggle.click();
@@ -677,21 +904,51 @@ async function edit(doc) {
   $('#all-authors').replaceChildren(...[...new Set(docs.flatMap(d => d.authors))].map(value => h('option', { value })));
 }
 
+/* Notes */
+async function notesPage(isCurrent) {
+  const notes = await api('notes');
+  if (!isCurrent()) return;
+  if (!notes.length) {
+    return app.replaceChildren(h('div', { className: 'empty' }, h('h1', {}, 'Aucune note'),
+      h('p', {}, 'Dans un texte, sélectionnez un passage puis choisissez « Surligner » ou « Annoter ».')));
+  }
+  const total = h('p', { className: 'muted', role: 'status' });
+  const items = h('div');
+  const input = h('input', { type: 'search', placeholder: 'Chercher dans les notes', oninput: draw });
+  input.setAttribute('aria-label', 'Chercher dans les notes');
+  function draw() {
+    const words = plain(input.value).split(/\s+/);
+    const found = notes.filter(n => { const all = plain([n.quote, n.body, n.title, ...n.authors].join(' ')); return words.every(w => all.includes(w)); });
+    total.textContent = found.length ? count(found.length, 'note') : 'Aucune note ne correspond.';
+    items.replaceChildren(...[...Map.groupBy(found, n => n.doc)].map(([doc, group]) => h('section', {},
+      h('h2', {}, h('a', { href: `#/lire/${doc}` }, group[0].title)), h('p', { className: 'muted' }, group[0].authors.join(', ')),
+      group.map(n => h('article', {}, h('blockquote', {}, n.quote), n.body && h('p', { className: 'note-body' }, n.body),
+        h('div', { className: 'actions' }, h('a', { href: `#/lire/${doc}?note=${n.id}` }, 'Lire dans le texte'),
+          h('button', { type: 'button', className: 'tag', onclick: () => openNote(n, route) }, 'Ouvrir'),
+          h('button', { type: 'button', className: 'tag', onclick: () => cite(n) }, 'Copier la citation')))))));
+  }
+  draw();
+  app.replaceChildren(h('div', { className: 'notes' }, h('h1', {}, 'Notes'), h('div', { className: 'tools' }, input), total, items));
+}
+
 /* Routing */
 let visit = 0;
 async function route() {
   const mine = ++visit;
   const isCurrent = () => mine === visit;
-  savePosition = null;
+  savePosition = onSelection = null;
+  paint('notes', []);
+  paint('found', []);
   if (form.matches(':popover-open')) form.hidePopover();
   document.title = 'Ronéo';
   const [path, query] = location.hash.slice(1).split('?');
   const id = path.match(/^\/lire\/(\d+)$/)?.[1];
   const adding = path === '/ajouter';
-  for (const a of document.querySelectorAll('.bar nav a')) a.ariaCurrent = a.hash === (adding ? '#/ajouter' : id ? '' : '#/') ? 'page' : null;
+  for (const a of document.querySelectorAll('.bar nav a')) a.ariaCurrent = a.hash === (id ? '' : `#${path || '/'}`) ? 'page' : null;
   scrollTo(0, 0);
   try {
-    if (id) await read(id, isCurrent);
+    if (id) await read(id, isCurrent, new URLSearchParams(query));
+    else if (path === '/notes') await notesPage(isCurrent);
     else if (adding) await add(new URLSearchParams(query), isCurrent);
     else await library();
   } catch (e) {
