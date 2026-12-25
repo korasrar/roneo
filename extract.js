@@ -171,8 +171,9 @@ function rewriteUrls(root, pageUrl, prefix) {
   for (const img of root.querySelectorAll('img[src]')) img.setAttribute('src', img.src.replace(/^http:/, 'https:'));
 }
 
-function decodeURIComponentSafe(s) {
-  try { return decodeURIComponent(s); } catch { return s; }
+/** Old sites encode accents in Latin-1 (%E9), which decodeURIComponent rejects and unescape reads. */
+export function decodeURIComponentSafe(s) {
+  try { return decodeURIComponent(s); } catch { return unescape(s); }
 }
 
 export function parsePage(buffer, contentType, pageUrl, prefix = 'd-') {

@@ -18,9 +18,32 @@ npm start      # http://localhost:4848
 npm test
 ```
 
-`PORT` change le port. `RONEO_DATA` change le dossier des données (par défaut `data/`, hors de git : à sauvegarder soi-même).
+`PORT` change le port. `RONEO_DATA` change le dossier des données (par défaut `data/`, hors de git). `HOST` change l'adresse d'écoute.
 
 L'application n'a pas de compte ni de mot de passe : elle n'écoute que sur `127.0.0.1` et ne doit pas être exposée telle quelle sur Internet.
+
+## Lancer avec Docker
+
+```sh
+mkdir -p data                # avant le premier lancement, sinon Docker le crée au nom de root
+docker compose up -d --build # http://localhost:4848
+docker compose down
+```
+
+Le conteneur utilise le même dossier `data/` : une bibliothèque existante est reprise telle quelle. Arrêtez d'abord `npm start`, qui occupe le même port. Le port n'est publié que sur `127.0.0.1`. Le conteneur tourne avec l'utilisateur 1000, qui doit pouvoir écrire dans `data/`.
+
+## Sauvegarder
+
+```sh
+npm run backup -- ~/Sauvegardes
+```
+
+Crée un dossier daté contenant la base et les PDF, même pendant que l'application tourne. Pour restaurer : arrêter l'application, puis remplacer le contenu de `data/` par celui de ce dossier. Sans Node.js, avec Docker :
+
+```sh
+mkdir -p ~/Sauvegardes
+docker compose run --rm -v ~/Sauvegardes:/sauvegardes roneo node backup.js /sauvegardes
+```
 
 ## Ajouter
 

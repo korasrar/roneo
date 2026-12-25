@@ -14,7 +14,7 @@ db.exec(`
 const path = pattern => link => pattern.test(new URL(link.url).pathname);
 const wikisource = 'https://fr.wikisource.org/wiki/Catégorie:';
 
-/** pages: one address per index page; with a function, pages are read until one brings nothing new. text: entries are texts, not lists of texts. */
+/** pages: one address per index page; with a function, pages are read until one brings nothing new. next: wording of the link to the following page. text: entries are texts, not lists of texts. */
 export const SOURCES = [
   // libcom keeps authors and themes in the same list of tags.
   { name: 'libcom.org', kinds: ['author', 'theme'], pages: n => `https://libcom.org/collections/all-tags?page=${n}`, keep: path(/^\/tags\//) },
@@ -27,7 +27,7 @@ export const SOURCES = [
   { name: 'The Anarchist Library', kinds: ['theme'], pages: ['https://theanarchistlibrary.org/category/topic'], keep: path(/^\/category\/topic\/./) },
   { name: 'Infokiosques', kinds: ['author'], pages: n => `https://infokiosques.net/spip.php?page=parauteur&debut_auteurs=${n * 50}`, keep: l => /\?auteur\d/.test(l.url) },
   { name: 'Infokiosques', kinds: ['theme'], pages: ['https://infokiosques.net/spip.php?page=parauteur'], root: 'li.dropdown:has(a[href="anarchie"])' },
-  { name: 'Wikisource', kinds: ['author'], pages: ['Anarchistes', 'Socialistes', 'Révolutionnaires', 'Féministes', 'Philosophes', 'Économistes'].map(c => wikisource + c), keep: l => l.title.startsWith('Auteur:') },
+  { name: 'Wikisource', kinds: ['author'], pages: ['Anarchistes', 'Socialistes', 'Révolutionnaires', 'Féministes', 'Philosophes', 'Économistes'].map(c => wikisource + c), keep: l => l.title.startsWith('Auteur:'), next: 'page suivante' },
   { name: 'Wikisource', kinds: ['theme'], pages: ['Politique', 'Sociologie', 'Économie', 'Philosophie', 'Féminisme', 'Socialisme'].map(c => wikisource + c), keep: l => !l.text && decodeURIComponent(l.url).includes('/wiki/Catégorie:') },
   { name: 'Archives autonomes, dans les titres', kinds: ['author', 'theme'], pages: ['https://archivesautonomies.org/'], keep: l => /\?article\d/.test(l.url), text: true },
   { name: 'CrimethInc.', kinds: ['theme'], pages: ['https://crimethinc.com/categories'], keep: path(/^\/categories\/./) },
@@ -59,13 +59,15 @@ let memory = null; // entries with their words already split
 
 export async function readIndex(source, download) {
   const found = new Map();
-  for (let n = 0; n < (Array.isArray(source.pages) ? source.pages.length : MAX_PAGES); n++) {
-    const page = await download(Array.isArray(source.pages) ? source.pages[n] : source.pages(n));
+  const queue = Array.isArray(source.pages) ? [...source.pages] : null;
+  for (let n = 0; n < (queue ? Math.min(queue.length, MAX_PAGES) : MAX_PAGES); n++) {
+    const page = await download(queue ? queue[n] : source.pages(n));
     const before = found.size;
     for (const link of parseLinks(page.buffer, page.type, page.url, source.root)) {
+      if (source.next && link.names.has(source.next)) queue.push(link.url);
       if (!source.keep || source.keep(link)) found.set(link.url, [...link.names].slice(0, 4).join(' / ').replace(/^(Auteur|Catégorie):/, ''));
     }
-    if (!Array.isArray(source.pages) && found.size === before) break;
+    if (!queue && found.size === before) break;
   }
   if (!found.size) throw new Error(`Index vide : ${source.name}`);
   return found;

@@ -30,6 +30,17 @@ test('paged index: stops when a page brings nothing new', async () => {
   assert.deepEqual([[...found.values()], asked.length], [['Nom 1 / Alias', 'Nom 2 / Alias'], 3]);
 });
 
+test('categories cut into several pages: follows the link to the next one', async () => {
+  const source = { name: 's', kinds: ['author'], pages: ['https://a.example/A', 'https://a.example/B'], keep: l => l.title.startsWith('Auteur:'), next: 'page suivante' };
+  const pages = {
+    'https://a.example/A': '<a href="/1">Auteur:Un</a><a href="/A?from=M">page suivante</a>',
+    'https://a.example/B': '<a href="/3">Auteur:Trois</a>',
+    'https://a.example/A?from=M': '<a href="/A">page précédente</a><a href="/2">Auteur:Deux</a>',
+  };
+  const found = await readIndex(source, async url => ({ url, type: 'text/html', buffer: Buffer.from(`<main>${pages[url]}</main>`) }));
+  assert.deepEqual([...found.values()], ['Un', 'Trois', 'Deux']);
+});
+
 test('one unreachable archive does not hide the others', async () => {
   const download = async url => {
     if (!url.includes('fr.anarchistlibraries.net')) throw new Error('hors ligne');

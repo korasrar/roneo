@@ -4,11 +4,12 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { searchCatalog } from './catalog.js';
-import { escapeHtml, parsePage, parsePdf } from './extract.js';
+import { decodeURIComponentSafe, escapeHtml, parsePage, parsePdf } from './extract.js';
 import { allLists, changeList, chooseLists, createList, db, findByUrl, getDoc, inflate, META, pdfPath, remove, save, transaction, UserError } from './store.js';
 
 const ROOT = import.meta.dirname;
 const PORT = Number(process.env.PORT ?? 4848);
+const HOST = process.env.HOST ?? '127.0.0.1';
 const MAX_BYTES = 200 * 1024 * 1024;
 const LOCAL = 'Mes PDF';
 
@@ -70,7 +71,7 @@ async function inspect({ url }) {
   const page = await download(url);
   const known = findByUrl(page.url)?.id;
   if (isPdf(page.buffer)) {
-    return { url: page.url, title: fileTitle(decodeURIComponent(new URL(page.url).pathname)), authors: [], tags: [], words: 0, pdf: true, known, links: [] };
+    return { url: page.url, title: fileTitle(decodeURIComponentSafe(new URL(page.url).pathname)), authors: [], tags: [], words: 0, pdf: true, known, links: [] };
   }
   const { html, text, pdfUrl, ...meta } = parsePage(page.buffer, page.type, page.url);
   const urls = new Set(db.prepare('SELECT url FROM doc WHERE url IS NOT NULL').all().map(r => r.url));
@@ -92,7 +93,7 @@ async function importUrl({ url, parts = [], title, authors, tags }) {
 
   if (isPdf(page.buffer)) {
     const pdf = await readPdf(page.buffer);
-    return save({ ...base, ...pdf, title: pdf.title || fileTitle(decodeURIComponent(new URL(page.url).pathname)), ...given, tags: extraTags }, page.buffer);
+    return save({ ...base, ...pdf, title: pdf.title || fileTitle(decodeURIComponentSafe(new URL(page.url).pathname)), ...given, tags: extraTags }, page.buffer);
   }
 
   const doc = { ...parsePage(page.buffer, page.type, page.url), ...base, ...given };
@@ -184,7 +185,7 @@ async function readJson(req) {
 async function api(req, url) {
   const [, , resource, rawId] = url.pathname.split('/');
   const id = Number(rawId);
-  const list = resource === 'lists' && rawId ? decodeURIComponent(rawId) : null;
+  const list = resource === 'lists' && rawId ? decodeURIComponentSafe(rawId) : null;
   switch (`${req.method} ${resource}${rawId ? '/:id' : ''}`) {
     case 'GET docs': return db.prepare(`SELECT ${META} FROM doc ORDER BY id DESC`).all().map(inflate);
     case 'GET docs/:id': return getDoc(id, `${META}, html`);
@@ -242,7 +243,7 @@ export const server = http.createServer(async (req, res) => {
     const { host, origin } = req.headers;
     if (!/^(localhost|127\.0\.0\.1):\d+$/.test(host ?? '') || (origin && origin !== `http://${host}`)) throw new UserError('Accès refusé.', 403);
     const url = new URL(req.url, `http://${host}`);
-    if (!url.pathname.startsWith('/api/')) return sendStatic(res, decodeURIComponent(url.pathname));
+    if (!url.pathname.startsWith('/api/')) return sendStatic(res, decodeURIComponentSafe(url.pathname));
     const body = JSON.stringify(await api(req, url));
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(body);
   } catch (e) {
@@ -253,4 +254,4 @@ export const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => console.log(`Ronéo : http://localhost:${server.address().port}`));
+server.listen(PORT, HOST, () => console.log(`Ronéo : http://localhost:${server.address().port}`));

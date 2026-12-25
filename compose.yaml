@@ -1,0 +1,11 @@
+services:
+  roneo:
+    build: .
+    image: roneo:1.4.0
+    init: true
+    restart: unless-stopped
+    ports:
+      # No password: keep 127.0.0.1, otherwise the whole network can read and change the library.
+      - "127.0.0.1:4848:4848"
+    volumes:
+      - ./data:/data
